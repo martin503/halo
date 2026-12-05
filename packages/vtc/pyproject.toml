@@ -1,0 +1,42 @@
+[project]
+name = "wh-comp"
+version = "0.1.0"
+description = "A Python project"
+readme = "README.md"
+requires-python = "==3.12.*"
+authors = [
+    { name = "Marcin", email = "m6rcin53@gmail.com" }
+]
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "ty",
+    "pytest",
+    "pre-commit",
+]
+
+[tool.ruff]
+line-length = 99
+target-version = "py312"
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # isort
+    "UP",     # pyupgrade
+]
+ignore = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+
