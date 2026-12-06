@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import subprocess
 import threading
 import time
@@ -21,6 +22,7 @@ from minisweagent.utils.serialize import recursive_merge
 from pydantic import BaseModel, ConfigDict, Field
 from tqdm import tqdm
 
+from vtc.agent.proxy import route_swerex_through_proxy
 from vtc.agent.records import TaskRecord, usage_fields
 from vtc.render.tokens import ReasoningEffort
 
@@ -134,6 +136,8 @@ def run(
         'render_config_id': config.render_config,
         'seed': seed,
     }
+    if route_swerex_through_proxy(os.environ):
+        logger.info('SWE-ReX runtime requests go through the configured proxy (trust_env)')
     stopped = terminate_sandboxes({'vtc_run': run_id})
     if stopped:
         logger.warning(f'terminated {stopped} sandboxes left running by an earlier attempt')
@@ -229,7 +233,10 @@ def terminate_sandboxes(tags: dict[str, str], app_name: str = SWEREX_APP) -> int
 
     Raises if one is still running afterwards: a leaked sandbox bills until its timeout.
     """
-    app_id = modal.App.lookup(app_name).app_id
+    try:
+        app_id = modal.App.lookup(app_name).app_id
+    except modal.exception.NotFoundError:
+        return 0  # SWE-ReX creates the app with its first sandbox; no app, no sandboxes
     running = [sb for sb in modal.Sandbox.list(app_id=app_id, tags=tags) if sb.poll() is None]
     for sandbox in running:
         sandbox.terminate(wait=True)  # without wait, poll() reports it running for a while
