@@ -1,3 +1,4 @@
+import copy
 import json
 import subprocess
 import threading
@@ -7,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Literal
 
+import modal
 import yaml
 from loguru import logger
 from minisweagent import __version__ as mini_version
@@ -27,6 +29,7 @@ RUNS_DIR = PACKAGE_ROOT / 'runs'
 # Modal bills sandboxes at 3x its function rates (modal.com/pricing, 2026-12-06).
 SANDBOX_USD_PER_CORE_SECOND = 0.00003942
 SANDBOX_USD_PER_GIB_SECOND = 0.00000667
+SWEREX_APP = 'swe-rex'  # the Modal app SWE-ReX 1.4.0 creates every sandbox in
 
 
 class Prices(BaseModel):
@@ -131,7 +134,15 @@ def run(
         'render_config_id': config.render_config,
         'seed': seed,
     }
-    records = run_instances(instances, mini_config, run_dir, common, config)
+    stopped = terminate_sandboxes({'vtc_run': run_id})
+    if stopped:
+        logger.warning(f'terminated {stopped} sandboxes left running by an earlier attempt')
+    try:
+        records = run_instances(instances, mini_config, run_dir, common, config)
+    finally:
+        stopped = terminate_sandboxes({'vtc_run': run_id})
+        if stopped:
+            logger.warning(f'terminated {stopped} sandboxes still running at the end of the run')
     log_summary(records, config)
     return records
 
@@ -168,22 +179,23 @@ def run_instance(
     trajectory = Path('trajectories') / f'{instance_id}.traj.json'
     started = time.monotonic()
     agent: DefaultAgent | None = None
-    env: SwerexModalEnvironment | None = None
     error: str | None = None
+    tags = {'vtc_run': common['run_id'], 'vtc_instance': instance_id}
     try:
         model = get_model(config=mini_config['model'])
-        created = get_sb_environment(mini_config, instance)
-        assert isinstance(created, SwerexModalEnvironment), f'expected a Modal sandbox: {created}'
-        env = created
+        env = get_sb_environment(instance_config(mini_config, tags), instance)
+        assert isinstance(env, SwerexModalEnvironment), f'expected a Modal sandbox: {env}'
         agent = DefaultAgent(model, env, **mini_config['agent'])
         agent.run(instance['problem_statement'])
     except Exception as exc:
         error = f'{type(exc).__name__}: {exc}\n{traceback.format_exc()}'
         logger.error(f'{instance_id}: {type(exc).__name__}: {exc}')
     finally:
-        # mini-swe-agent's runner never stops the sandbox; it would idle to its runtime timeout.
-        if env is not None:
-            env.stop()
+        # Neither mini-swe-agent nor SWE-ReX stops the sandbox: SWE-ReX 1.4.0's
+        # ModalDeployment.stop() terminates it only once it has already exited, and
+        # mini-swe-agent's env.stop() hides every error. Terminating by tag also catches a
+        # sandbox whose start failed midway, before we had a handle on it.
+        sandboxes_terminated = terminate_sandboxes(tags)
     data = agent.save(run_dir / trajectory, {'instance_id': instance_id}) if agent else {}
     messages = data.get('messages', [])
     info = data.get('info', {})
@@ -198,9 +210,33 @@ def run_instance(
         wall_seconds=round(time.monotonic() - started, 1),
         error=error,
         trajectory=str(trajectory),
+        sandboxes_terminated=sandboxes_terminated,
     )
     write_record(run_dir, record)
     return record
+
+
+def instance_config(mini_config: dict, tags: dict[str, str]) -> dict:
+    """The run's mini-swe-agent config with the instance's tags on its Modal sandbox."""
+    config = copy.deepcopy(mini_config)
+    config['environment']['modal_sandbox_kwargs']['tags'] = tags
+    return config
+
+
+def terminate_sandboxes(tags: dict[str, str], app_name: str = SWEREX_APP) -> int:
+    """Terminate every running Modal sandbox of the app with these tags; returns how many were
+    running.
+
+    Raises if one is still running afterwards: a leaked sandbox bills until its timeout.
+    """
+    app_id = modal.App.lookup(app_name).app_id
+    running = [sb for sb in modal.Sandbox.list(app_id=app_id, tags=tags) if sb.poll() is None]
+    for sandbox in running:
+        sandbox.terminate(wait=True)  # without wait, poll() reports it running for a while
+    alive = [sb.object_id for sb in running if sb.poll() is None]
+    if alive:
+        raise RuntimeError(f'sandboxes still running after terminate: {alive}')
+    return len(running)
 
 
 _record_lock = threading.Lock()

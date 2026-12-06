@@ -7,8 +7,10 @@ from vtc.agent.run import (
     Sandbox,
     TaskSubset,
     build_mini_config,
+    instance_config,
     load_yaml_model,
     sandbox_usd,
+    terminate_sandboxes,
 )
 
 ROOT = Path(__file__).parents[2]
@@ -48,3 +50,36 @@ def test_sandbox_cost_at_modal_sandbox_rates() -> None:
     # One hour of 1 core + 2 GiB: 3600 * (0.00003942 + 2 * 0.00000667) = 0.189936.
     sandbox = Sandbox(cpu=1.0, memory_mib=2048, runtime_timeout_seconds=3600)
     assert sandbox_usd(sandbox, 3600) == pytest.approx(0.189936)
+
+
+def test_instance_config_tags_a_copy() -> None:
+    shared = {'environment': {'modal_sandbox_kwargs': {'cpu': 1.0}}, 'agent': {}}
+    tagged = instance_config(shared, {'vtc_run': 'r', 'vtc_instance': 'i'})
+    assert {'shared': shared['environment'], 'tagged': tagged['environment']} == {
+        'shared': {'modal_sandbox_kwargs': {'cpu': 1.0}},
+        'tagged': {
+            'modal_sandbox_kwargs': {'cpu': 1.0, 'tags': {'vtc_run': 'r', 'vtc_instance': 'i'}}
+        },
+    }
+
+
+@pytest.mark.network
+def test_terminate_sandboxes_stops_tagged_sandbox() -> None:
+    # Real Modal sandbox (1 CPU, seconds): needs Modal credentials.
+    import uuid
+
+    import modal
+
+    tags = {'vtc_run': f'test-{uuid.uuid4().hex[:8]}', 'vtc_instance': 'i'}
+    app = modal.App.lookup('vtc-tests', create_if_missing=True)
+    sandbox = modal.Sandbox.create('sleep', '600', app=app, tags=tags, timeout=300, cpu=1.0)
+    first = terminate_sandboxes(tags, app_name='vtc-tests')
+    assert {
+        'terminated': first,
+        'exited': sandbox.poll() is not None,
+        'again': terminate_sandboxes(tags, app_name='vtc-tests'),
+    } == {
+        'terminated': 1,
+        'exited': True,
+        'again': 0,
+    }
