@@ -1,13 +1,11 @@
-import json
 from pathlib import Path
 
-from vtc.agent.grade import (
-    GradeRecord,
-    clear_failed_logs,
-    grade_status,
-    pending,
-    prediction_rows,
-)
+import anyio
+import modal
+import pytest
+from swebench.harness.utils import load_swebench_dataset, make_test_spec
+
+from vtc.agent.grade import GradeRecord, grade_instance, pending, status_from_report
 from vtc.agent.records import TaskRecord
 
 PATCH = 'diff --git a/x.py b/x.py\n'
@@ -60,40 +58,26 @@ def _grade(instance_id: str, status: str) -> GradeRecord:
     )
 
 
-def _report(log_dir: Path, instance_id: str, entry: dict) -> Path:
-    log_dir.mkdir(parents=True)
-    (log_dir / 'report.json').write_text(json.dumps({instance_id: entry}))
-    return log_dir
-
-
-def test_status_from_harness_reports(tmp_path: Path) -> None:
-    resolved = _report(tmp_path / 'a', 'a', {'resolved': True})
-    unresolved = _report(tmp_path / 'b', 'b', {'resolved': False})
-    infra = _report(
-        tmp_path / 'c',
-        'c',
-        {'resolved': False, 'infra_failure': True, 'infra_failure_reason': 'disk'},
-    )
-    ambiguous = _report(
-        tmp_path / 'd',
-        'd',
-        {'resolved': False, 'infra_failure': False, 'infra_failure_reason': 'odd log'},
-    )
+def test_status_from_swebench_reports() -> None:
     statuses = {
-        'resolved': grade_status('a', PATCH, resolved),
-        'unresolved': grade_status('b', PATCH, unresolved),
-        'infra failure': grade_status('c', PATCH, infra),
-        'ambiguous': grade_status('d', PATCH, ambiguous),
-        'no report': grade_status('e', PATCH, tmp_path / 'e'),
-        'empty patch': grade_status('f', '  \n', tmp_path / 'f'),
+        'resolved': status_from_report({'resolved': True, 'infra_failure': False}),
+        'unresolved': status_from_report({'resolved': False, 'infra_failure': False}),
+        'infra failure': status_from_report(
+            {'resolved': False, 'infra_failure': True, 'infra_failure_reason': 'out_of_memory'}
+        ),
+        'ambiguous': status_from_report(
+            {
+                'resolved': False,
+                'infra_failure': False,
+                'infra_failure_reason': 'no_tests_collected',
+            }
+        ),
     }
     assert statuses == {
         'resolved': ('resolved', None),
         'unresolved': ('unresolved', None),
-        'infra failure': ('error', 'harness infra failure: disk'),
-        'ambiguous': ('unresolved', 'odd log'),
-        'no report': ('error', 'no report.json in e (see run_instance.log)'),
-        'empty patch': ('empty_patch', None),
+        'infra failure': ('error', 'infra failure: out_of_memory'),
+        'ambiguous': ('unresolved', 'no_tests_collected'),
     }
 
 
@@ -108,14 +92,28 @@ def test_pending_skips_failed_runs_and_finished_grades_but_retries_grade_errors(
     assert picked == {'all': ['b', 'c', 'd'], 'capped': ['b', 'c']}
 
 
-def test_clear_failed_logs_keeps_reported_instances(tmp_path: Path) -> None:
-    _report(tmp_path / 'done', 'done', {'resolved': True})
-    (tmp_path / 'failed').mkdir()
-    clear_failed_logs(tmp_path, ['done', 'failed', 'never_run'])
-    assert sorted(p.name for p in tmp_path.iterdir()) == ['done']
+@pytest.mark.network
+def test_reference_patch_resolves_and_unappliable_patch_does_not(tmp_path: Path) -> None:
+    # Two real Modal sandboxes (4 CPUs, a few minutes) on a quick Django instance; needs Modal
+    # credentials and the SWE-bench/SWE-bench_Verified dataset.
+    instance_id = 'django__django-11119'
+    row = load_swebench_dataset('SWE-bench/SWE-bench_Verified', 'test', [instance_id])[0]
+    spec = make_test_spec(dict(row))
+    broken = (
+        'diff --git a/no_such_file.py b/no_such_file.py\n'
+        '--- a/no_such_file.py\n+++ b/no_such_file.py\n@@ -1 +1 @@\n-a\n+b\n'
+    )
 
+    async def grade_both() -> dict[str, tuple[str, str | None]]:
+        app = await modal.App.lookup.aio('vtc-tests', create_if_missing=True)
+        reference = _task(instance_id, patch=row['patch'])
+        unappliable = _task(instance_id, patch=broken)
+        return {
+            'reference': await grade_instance(app, reference, spec, tmp_path / 'reference'),
+            'unappliable': await grade_instance(app, unappliable, spec, tmp_path / 'broken'),
+        }
 
-def test_prediction_rows_name_the_run() -> None:
-    assert prediction_rows('r-s1', [_task('a')]) == [
-        {'instance_id': 'a', 'model_name_or_path': 'r-s1', 'model_patch': PATCH}
-    ]
+    assert anyio.run(grade_both) == {
+        'reference': ('resolved', None),
+        'unappliable': ('unresolved', 'patch did not apply (see run_instance.log)'),
+    }

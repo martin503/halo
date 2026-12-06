@@ -1,32 +1,55 @@
 import json
-import shutil
-import subprocess
-import sys
-from collections.abc import Iterable, Sequence
+import time
+import traceback
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 from typing import Literal
 
+import anyio
+import modal
 from loguru import logger
 from pydantic import BaseModel, ConfigDict
+from swebench.harness.constants import CONTAINER_PATCH_FILE
+from swebench.harness.grading import get_eval_report
+from swebench.harness.run_evaluation import GIT_APPLY_CMDS
+from swebench.harness.utils import load_swebench_dataset, make_test_spec
+from swebench.image_builder.constants import CONTAINER_WORKDIR
+from swebench.types import TestSpec
+from tqdm import tqdm
 
 from vtc.agent.records import TaskRecord
 from vtc.agent.run import (
     PACKAGE_ROOT,
     RUNS_DIR,
-    SANDBOX_USD_PER_CORE_SECOND,
     RunConfig,
+    Sandbox,
     TaskSubset,
     git_state,
     load_yaml_model,
+    sandbox_usd,
+    terminate_sandboxes,
 )
 
-HARNESS = f'swebench {version("swebench")} (modal)'
+# swebench 5.0.2's own Modal path is broken (it builds images from scripts its TestSpec no longer
+# has), so `vtc grade` runs the steps of its Docker `run_instance` in Modal sandboxes started from
+# the same prebuilt images; patch application, eval script and grading are swebench's.
+HARNESS = f'swebench {version("swebench")} grading, vtc Modal runner'
+GRADE_APP = 'vtc-grade'
 TEST_TIMEOUT_SECONDS = 1800  # the harness's default per-instance test timeout
-# The harness sizes its grading sandboxes itself: 4 CPUs (modal_eval/run_evaluation_modal.py),
-# memory left at Modal's default. The cost cap counts the CPUs only.
-GRADE_CPUS = 4
+TIMEOUT_EXIT_CODE = 124  # coreutils `timeout`
+# 4 CPUs as swebench's Modal runner; memory is a request, not a limit.
+GRADE_SANDBOX = Sandbox(
+    cpu=4, memory_mib=4096, runtime_timeout_seconds=TEST_TIMEOUT_SECONDS + 1200
+)
 GRADE_WORKERS = 8
+EVAL_SCRIPT = '/eval.sh'
+GIT_DIFF = 'git -c core.fileMode=false diff'
+# swebench 5 grades from datasets carrying each instance's image, eval script and log parser. The
+# agent ran on the original dataset; the regraded one has the same instances, problem statements,
+# patches and test lists (checked for swebench-verified-100 on 2026-12-06).
+GRADING_DATASETS = {'princeton-nlp/SWE-bench_Verified': 'SWE-bench/SWE-bench_Verified'}
 
 type GradeStatus = Literal['resolved', 'unresolved', 'empty_patch', 'error']
 
@@ -43,14 +66,23 @@ class GradeRecord(BaseModel):
     harness: str
     git_sha: str  # of the grading code
     git_dirty: bool
-    note: str | None  # the harness's reason for an error or an ambiguous unresolved
+    note: str | None  # why: an error, an ambiguous unresolved, a patch that didn't apply
     report: str | None  # path relative to the run directory
+    # From sandbox request to termination; None for empty patches and older records.
+    sandbox_seconds: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    status: GradeStatus
+    note: str | None
+    sandbox_seconds: float | None
 
 
 def grade(
     config_path: Path, seed: int, max_tasks: int, dry_run: bool, allow_dirty: bool
 ) -> list[GradeRecord]:
-    """Grade a run's finished instances with the SWE-bench harness on Modal; resumable."""
+    """Grade a run's finished instances with SWE-bench's grading on Modal; resumable."""
     config = load_yaml_model(RunConfig, config_path)
     subset = load_yaml_model(TaskSubset, PACKAGE_ROOT / config.tasks)
     run_id = f'{config.id}-s{seed}'
@@ -59,12 +91,12 @@ def grade(
     grades = read_records(GradeRecord, run_dir / 'grades')
     todo = pending(subset.instance_ids, tasks, grades, max_tasks)
     to_test = [t for t in todo if t.patch.strip()]
-    cap = len(to_test) * GRADE_CPUS * TEST_TIMEOUT_SECONDS * SANDBOX_USD_PER_CORE_SECOND
+    cap = len(to_test) * sandbox_usd(GRADE_SANDBOX, GRADE_SANDBOX.runtime_timeout_seconds)
     logger.info(
         f'{run_id}: {len(todo)} to grade ({len(to_test)} in sandboxes, '
         f'{len(todo) - len(to_test)} empty patches), {len(grades)} graded, '
         f'{len(subset.instance_ids) - len(tasks)} without a run record; '
-        f'sandbox cost cap ${cap:.2f} (CPU only)'
+        f'sandbox cost cap ${cap:.2f}'
     )
     if dry_run or not todo:
         return []
@@ -73,19 +105,24 @@ def grade(
         raise SystemExit(
             'the git tree is dirty: commit first, or pass --allow-dirty (exploratory)'
         )
-    grading_dir = run_dir / 'grading'
-    logs_dir = grading_dir / 'logs' / 'run_evaluation' / run_id / run_id
-    clear_failed_logs(logs_dir, [t.instance_id for t in to_test])
-    if to_test:
-        run_harness(subset, run_id, grading_dir, to_test)
-    new = [
-        grade_record(task, logs_dir / task.instance_id, run_dir, git_sha, git_dirty)
-        for task in todo
-    ]
-    for record in new:
-        path = run_dir / 'grades' / f'{record.instance_id}.json'
+
+    def save(task: TaskRecord, outcome: Outcome) -> GradeRecord:
+        record = grade_record(task, outcome, run_dir, git_sha, git_dirty)
+        path = run_dir / 'grades' / f'{task.instance_id}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(record.model_dump_json(indent=2) + '\n')
+        return record
+
+    new = [save(t, Outcome('empty_patch', None, None)) for t in todo if not t.patch.strip()]
+    if to_test:
+        dataset = GRADING_DATASETS[subset.dataset]
+        specs = load_test_specs(dataset, subset.split, [t.instance_id for t in to_test])
+        try:
+            new += anyio.run(grade_instances, to_test, specs, run_dir, save)
+        finally:
+            stopped = terminate_sandboxes({'vtc_grade': run_id}, app_name=GRADE_APP)
+            if stopped:
+                logger.warning(f'terminated {stopped} grading sandboxes left running')
     log_grade_summary(subset, tasks, read_records(GradeRecord, run_dir / 'grades'))
     return new
 
@@ -108,88 +145,160 @@ def pending(
     return todo[:max_tasks]
 
 
-def clear_failed_logs(logs_dir: Path, instance_ids: Iterable[str]) -> None:
-    """Remove log dirs without a report.json: the harness skips any instance with a log dir."""
-    for instance_id in instance_ids:
-        log_dir = logs_dir / instance_id
-        if log_dir.exists() and not (log_dir / 'report.json').exists():
-            shutil.rmtree(log_dir)
+def load_test_specs(dataset: str, split: str, instance_ids: Sequence[str]) -> dict[str, TestSpec]:
+    rows = load_swebench_dataset(dataset, split, list(instance_ids))
+    specs = {row['instance_id']: make_test_spec(dict(row)) for row in rows}
+    with_assets = [i for i, spec in specs.items() if spec.image_assets]
+    # Docker's run_instance stages these (multimodal baselines); this runner doesn't.
+    assert not with_assets, f'instances with image assets are not supported: {with_assets}'
+    return specs
 
 
-def run_harness(
-    subset: TaskSubset, run_id: str, grading_dir: Path, tasks: Sequence[TaskRecord]
-) -> None:
-    # The harness writes logs/ and its report into its working directory, so it runs as a
-    # subprocess inside the run's own folder.
-    grading_dir.mkdir(parents=True, exist_ok=True)
-    predictions = grading_dir / 'predictions.jsonl'
-    predictions.write_text(''.join(json.dumps(p) + '\n' for p in prediction_rows(run_id, tasks)))
-    command = [
-        sys.executable,
-        '-m',
-        'swebench.harness.run_evaluation',
-        '--dataset_name',
-        subset.dataset,
-        '--split',
-        subset.split,
-        '--predictions_path',
-        str(predictions),
-        '--run_id',
-        run_id,
-        '--max_workers',
-        str(GRADE_WORKERS),
-        '--timeout',
-        str(TEST_TIMEOUT_SECONDS),
-        '--modal',
-        'true',
-        '--instance_ids',
-        *(t.instance_id for t in tasks),
-    ]
-    logger.info(f'grading {len(tasks)} instances with {HARNESS}')
-    subprocess.run(command, cwd=grading_dir, check=True)
+async def grade_instances(
+    tasks: Sequence[TaskRecord],
+    specs: dict[str, TestSpec],
+    run_dir: Path,
+    save: Callable[[TaskRecord, Outcome], GradeRecord],
+) -> list[GradeRecord]:
+    app = await modal.App.lookup.aio(GRADE_APP, create_if_missing=True)
+    limiter = anyio.CapacityLimiter(GRADE_WORKERS)
+    records: list[GradeRecord] = []
+    with tqdm(total=len(tasks), desc='grading', unit='instance') as bar:
+
+        async def grade_one(task: TaskRecord) -> None:
+            async with limiter:
+                out_dir = run_dir / 'grading' / task.instance_id
+                outcome = await timed_grade(app, task, specs[task.instance_id], out_dir)
+            record = save(task, outcome)
+            note = f' ({record.note})' if record.note else ''
+            logger.info(f'{task.instance_id}: {record.status}{note}')
+            records.append(record)
+            bar.update(1)
+
+        async with anyio.create_task_group() as group:
+            for task in tasks:
+                group.start_soon(grade_one, task)
+    return records
 
 
-def prediction_rows(run_id: str, tasks: Sequence[TaskRecord]) -> list[dict[str, str]]:
-    return [
-        {'instance_id': t.instance_id, 'model_name_or_path': run_id, 'model_patch': t.patch}
-        for t in tasks
-    ]
+async def timed_grade(app: modal.App, task: TaskRecord, spec: TestSpec, out_dir: Path) -> Outcome:
+    """Grade one instance; a failure becomes an `error` grade (regraded later), not a crash."""
+    start = time.monotonic()
+    try:
+        status, note = await grade_instance(app, task, spec, out_dir)
+    except Exception as e:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / 'error.txt').write_text(traceback.format_exc())
+        status, note = 'error', f'{type(e).__name__}: {e} (see error.txt)'
+    return Outcome(status, note, round(time.monotonic() - start, 1))
+
+
+async def grade_instance(
+    app: modal.App, task: TaskRecord, spec: TestSpec, out_dir: Path
+) -> tuple[GradeStatus, str | None]:
+    """swebench 5's Docker `run_instance`, step by step, in a Modal sandbox."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / 'patch.diff').write_text(task.patch)
+    (out_dir / 'eval.sh').write_text(spec.eval_script)
+    sandbox = await modal.Sandbox.create.aio(
+        app=app,
+        image=modal.Image.from_registry(spec.image),
+        cpu=GRADE_SANDBOX.cpu,
+        memory=GRADE_SANDBOX.memory_mib,
+        timeout=int(GRADE_SANDBOX.runtime_timeout_seconds),
+        workdir=CONTAINER_WORKDIR,
+        tags={'vtc_grade': task.run_id, 'vtc_instance': task.instance_id},
+    )
+    log: list[str] = [f'sandbox {sandbox.object_id}, image {spec.image}']
+    try:
+        if not await apply_patch(sandbox, task.patch, log):
+            return 'unresolved', 'patch did not apply (see run_instance.log)'
+        log.append('git diff before tests:\n' + (await shell(sandbox, GIT_DIFF))[1])
+        await sandbox.filesystem.write_text.aio(spec.eval_script, EVAL_SCRIPT)
+        code, output = await shell(
+            sandbox,
+            f'timeout {TEST_TIMEOUT_SECONDS} /bin/bash {EVAL_SCRIPT}',
+            timeout=TEST_TIMEOUT_SECONDS + 300,
+        )
+        log.append('git diff after tests:\n' + (await shell(sandbox, GIT_DIFF))[1])
+    finally:
+        await sandbox.terminate.aio()
+        (out_dir / 'run_instance.log').write_text('\n\n'.join(log) + '\n')
+    test_output = out_dir / 'test_output.txt'
+    # -1: Modal's exec deadline, if `timeout` itself failed to stop the tests.
+    if code in (TIMEOUT_EXIT_CODE, -1):
+        # The line Docker's run_instance appends, which swebench's log classifier recognizes.
+        test_output.write_text(
+            f'{output}\n\nTimeout error: {TEST_TIMEOUT_SECONDS} seconds exceeded.'
+        )
+        return 'unresolved', f'tests timed out after {TEST_TIMEOUT_SECONDS} s'
+    test_output.write_text(output)
+    prediction = {
+        'instance_id': task.instance_id,
+        'model_name_or_path': task.run_id,
+        'model_patch': task.patch,
+    }
+    report = get_eval_report(spec, prediction, str(test_output), include_tests_status=True)
+    (out_dir / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    return status_from_report(report[task.instance_id])
+
+
+async def apply_patch(sandbox: modal.Sandbox, patch: str, log: list[str]) -> bool:
+    """swebench's patch commands in order, from a clean tree each time; the last check catches a
+    patch left fully applied by a command that still failed."""
+    await sandbox.filesystem.write_text.aio(patch, CONTAINER_PATCH_FILE)
+    for attempt, command in enumerate(GIT_APPLY_CMDS):
+        if attempt:
+            await shell(sandbox, 'git checkout -- . ; git clean -fd')
+        code, output = await shell(sandbox, f'{command} {CONTAINER_PATCH_FILE}')
+        log.append(f'$ {command} (exit {code})\n{output}')
+        if code == 0:
+            return True
+    code, output = await shell(sandbox, f'git apply --check --reverse {CONTAINER_PATCH_FILE}')
+    log.append(f'$ git apply --check --reverse (exit {code})\n{output}')
+    return code == 0
+
+
+async def shell(
+    sandbox: modal.Sandbox, command: str, timeout: int | None = None
+) -> tuple[int, str]:
+    """Exit code and combined output, as Docker's exec_run gives them."""
+    process = await sandbox.exec.aio(
+        'bash', '-c', f'( {command} ) 2>&1', timeout=timeout, workdir=CONTAINER_WORKDIR
+    )
+    output = await process.stdout.read.aio()
+    return await process.wait.aio(), output
+
+
+def status_from_report(entry: dict[str, object]) -> tuple[GradeStatus, str | None]:
+    """The grade from swebench's report for one instance.
+
+    An environment fault swebench flags (`infra_failure`) is an error to regrade, not an
+    unresolved instance; its reason is kept either way.
+    """
+    reason = entry.get('infra_failure_reason')
+    note = None if reason is None else str(reason)
+    if entry.get('infra_failure'):
+        return 'error', f'infra failure: {note}'
+    return ('resolved' if entry['resolved'] is True else 'unresolved'), note
 
 
 def grade_record(
-    task: TaskRecord, log_dir: Path, run_dir: Path, git_sha: str, git_dirty: bool
+    task: TaskRecord, outcome: Outcome, run_dir: Path, git_sha: str, git_dirty: bool
 ) -> GradeRecord:
-    status, note = grade_status(task.instance_id, task.patch, log_dir)
-    report = log_dir / 'report.json'
+    report = run_dir / 'grading' / task.instance_id / 'report.json'
     return GradeRecord(
         run_id=task.run_id,
         instance_id=task.instance_id,
-        status=status,
-        resolved=status == 'resolved',
+        status=outcome.status,
+        resolved=outcome.status == 'resolved',
         harness=HARNESS,
         git_sha=git_sha,
         git_dirty=git_dirty,
-        note=note,
+        note=outcome.note,
         report=str(report.relative_to(run_dir)) if report.exists() else None,
+        sandbox_seconds=outcome.sandbox_seconds,
     )
-
-
-def grade_status(instance_id: str, patch: str, log_dir: Path) -> tuple[GradeStatus, str | None]:
-    """The grade from the harness's per-instance report.json.
-
-    An environment fault the harness flags (`infra_failure`) is an error to regrade, not an
-    unresolved instance; its reason is kept either way.
-    """
-    if not patch.strip():
-        return 'empty_patch', None
-    report = log_dir / 'report.json'
-    if not report.exists():
-        return 'error', f'no report.json in {log_dir.name} (see run_instance.log)'
-    entry = json.loads(report.read_text())[instance_id]
-    reason = entry.get('infra_failure_reason')
-    if entry.get('infra_failure'):
-        return 'error', f'harness infra failure: {reason}'
-    return ('resolved' if entry['resolved'] is True else 'unresolved'), reason
 
 
 def read_records[R: BaseModel](cls: type[R], directory: Path) -> dict[str, R]:
@@ -212,7 +321,10 @@ def log_grade_summary(
         for i, g in grades.items()
         if not g.resolved and tasks[i].exit_status == 'ContextOverflow'
     )
+    seconds = sum(g.sandbox_seconds or 0 for g in grades.values())
     logger.info(
         f'resolved {resolved} of {graded} graded ({len(subset.instance_ids)} in the subset); '
-        f'statuses {counts}; unresolved by context overflow {overflow}'
+        f'statuses {counts}; unresolved by context overflow {overflow}; sandboxes '
+        f'{seconds:.0f} s, estimated ${sandbox_usd(GRADE_SANDBOX, seconds):.2f} '
+        '(wall time; not from a bill)'
     )
