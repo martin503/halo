@@ -1,7 +1,7 @@
 [project]
 name = "vtc"
 version = "0.1.0"
-description = "Visual-text compression for Muse Glimmer 30B agentic coding context"
+description = "Visual-text compression for Inkling-2-Mini agentic coding context"
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [
@@ -10,15 +10,22 @@ authors = [
 dependencies = [
     "huggingface-hub>=2.6.0",
     "loguru>=0.8.0",
+    "mini-swe-agent[modal]==2.4.6",
+    "modal[api-proxy-support]>=1.7.0",
     "openai>=3.65.0",
     "pillow>=13.0.0",
     "pydantic>=2.14.4",
+    "pyyaml>=6.0.4",
+    "swe-rex>=1.4.0",
     "tinker>=0.42.0",
     "torch>=2.15.0",
     "torchvision>=0.29.2",
     "tqdm>=4.70.1",
     "transformers>=5.26.0",
 ]
+
+[project.scripts]
+vtc = "vtc.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]

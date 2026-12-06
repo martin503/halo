@@ -18,7 +18,8 @@ Three stages, in order. The go/no-go (PLAN.md: usable readback above about 1.5×
   - `RenderConfig.marker` (stage B3): the packed-layout line marker.
   - `RenderConfig.row_shading` (stage C2): gray background on every other plain-layout row.
 
-  Experiment code: `probe.py`, `score.py`, `inkling.py`, `compare.py` and `comprehension.py` in this directory. Each record stores the first 16 hex chars of their sha256.
+  Experiment code: `probe.py`, `score.py`, `inkling.py`, `compare.py` and `comprehension.py` in this directory.
+- **After this experiment (2026-12-06)**, `src/vtc/render/tokens.py` switched from Glimmer to Inkling-2-Mini. `probe.py`'s Glimmer path (`--model glimmer`) now fails at its token checks (the new `count_prompt_tokens` takes an `effort` argument, and `image_cost` reports 40 px padding). Rerunning it needs the earlier `src`. The target render is promoted as `render_plainindent` with `configs/render/plainindent-dejavu-12px-ls125-c40-v0.yaml`, which reproduces this experiment's stage C2/C3 target pages byte for byte (checked on all 40 files). `src` counts 3 more tokens per image than this experiment did, so compression figures here are slightly higher than `src` would report. Each record stores the first 16 hex chars of their sha256.
 - **Model and provider:** `meta/muse-glimmer-30b` on OpenRouter, pinned to DeepInfra bf16 (`provider: {order: [deepinfra/bf16], allow_fallbacks: false, require_parameters: true}`). Each record stores the provider that actually served it, and a record served by anyone else counts as failed.
 - **Sampling:** temperature 1.0, top_p 0.95, top_k 64 (Glimmer's recommended settings, the same ones the agent will use). One sample per (snippet, condition). The seed is the first 8 hex digits of sha256(snippet id). `max_tokens` 4096.
 - **Reasoning:** the system prompt is exactly `Reasoning strength: low.`. Glimmer's chat template sees "reasoning strength" in the system message and skips its own default line (`high`), so this works the same on any provider.
@@ -94,7 +95,7 @@ uv run python comprehension.py run --max-tasks N [--conditions ids] [--dry-run] 
 uv run python comprehension.py report                  # out/qa_report.md
 ```
 
-Environment in the Claude Code sandbox: `HF_HOME="$TMPDIR/hf"` (processor caches). For Tinker, also `SSL_CERT_FILE=/opt/homebrew/etc/openssl@3/cert.pem`; `inkling.py` then passes that bundle to the SDK's pyqwest transport, because the sandbox blocks the macOS keychain. Outside the sandbox neither is needed.
+Environment in the Claude Code sandbox: `HF_HOME="$TMPDIR/hf"` (processor caches). `$TMPDIR` is wiped between sessions. To download the processors again, set `HF_HUB_OFFLINE=0 HF_HUB_DISABLE_XET=1` and, in Python before loading, `huggingface_hub.set_client_factory(lambda: httpx2.Client(event_hooks={'request': [huggingface_hub.utils._http.hf_request_event_hook]}, follow_redirects=True, timeout=None, verify=ssl.create_default_context()))`. The sandbox blocks the keychain-based TLS check. Tinker needs `TINKER_API_KEY` in the environment; without it the SDK reads `~/.tinker/credentials.json`, which the sandbox denies. For Tinker, also `SSL_CERT_FILE=/opt/homebrew/etc/openssl@3/cert.pem`; `inkling.py` then passes that bundle to the SDK's pyqwest transport, because the sandbox blocks the macOS keychain. Outside the sandbox neither is needed.
 
 `--reasoning {low,medium,high}` (Glimmer only) sets the `Reasoning strength:` line and writes to its own records dir (`out/records_x2_rhigh/` for 2× and high).
 
@@ -494,6 +495,46 @@ Line-number misses (answer − gold): base 8 (−1 ×3, +1 ×5); ls125 2 (+1 ×2
 - **Spacing costs 20% of compression** (2.29× → 1.84×) **and saves a third of the reasoning** (145,741 → 94,594 completion tokens). Prompt plus completion is about the same: 343,020 for base, 335,926 for ls125, 455,649 for text.
 - **Noise:** one sample per question. Differences of one or two questions, such as `methods` with n = 7, are not meaningful.
 
+### Stage C3: harder questions (2026-12-06)
+
+Stage C was at 1.000 in text, so it can't show smaller losses. C3 asks four harder kinds of question on the same files. All are AST-graded (`hard_questions_for` in `comprehension.py`, tests in `test_comprehension.py`), with seed 261207. A file gets each kind only if a candidate passes the filters, which gives 86 questions on 35 of the 40 files.
+
+| Kind | n | Question | Gold and filters |
+|---|---|---|---|
+| `block` | 30 | "Line L is inside which block? Give the line number of the header of the innermost `if`/`elif`/`for`/`while`/`with`/`try`/`except`/`case` block whose body contains line L." | Header line. L is a statement start ≥ 3 lines below the header; the header is indented ≥ 4; L is not in an else/finally branch or directly in a def/class body. The innermost block is found by a breadth-first `ast.walk` in which deeper bodies overwrite. |
+| `reach` | 18 | "Starting from `f`, which functions and methods of this file can be reached by following calls, directly or through others?" A call `n(...)`/`x.n(...)` reaches every unit named n; nested calls count for the outer unit. | 2–8 units, at least one only indirectly; `f` excluded. |
+| `unused` | 19 | "Which top-level functions are never mentioned by name anywhere else in the file (called, passed, or named in a string such as `__all__`)?" | Functions with no Name, Attribute or str Constant equal to their name outside their own span. Files with ≥ 3 top-level functions and 1–6 unused. |
+| `returns` | 19 | "On which lines does `f` have a `return` statement? Leave out nested functions." | 2–6 line numbers; scored as a set of integers. |
+
+Conditions: `qa-text` and the target `qa-plainindent-dejavu-12px-ls125-c40-v0`. Command: `python comprehension.py --set hard questions && python comprehension.py --set hard run --max-tasks 172 --conditions qa-text,qa-plainindent-dejavu-12px-ls125-c40-v0`. Records go to `out/qa_hard_records_inkling_x2/` and the report to `out/qa_hard_report.md`.
+
+172 requests, all succeeded, none truncated, free variant.
+
+| Kind | n | Text exact (F1) | Rendered 1.84× exact (F1) | Median completion, text / rendered |
+|---|---|---|---|---|
+| block | 30 | 1.000 (1.000) | 1.000 (1.000) | 478 / 993 |
+| reach | 18 | 0.889 (0.991) | 0.833 (0.956) | 1,247 / 4,126 |
+| returns | 19 | 1.000 (1.000) | 1.000 (1.000) | 207 / 461 |
+| unused | 19 | 1.000 (1.000) | 0.842 (0.912) | 541 / 2,748 |
+| **all** | 86 | **0.977** (0.998) | **0.930** (0.971) | 485 / 1,261 |
+
+Tokens over the 86 questions: prompt 293,802 for text and 169,221 rendered (1.74× fewer). Completion 57,914 for text and 184,968 rendered (3.2× more). Prompt plus completion is about equal: 351,716 text, 354,189 rendered.
+
+**Misses:**
+- **Two text misses, both caused by ambiguous wording, not reading:**
+  - `reach` in `scripts/refund/generate.py`: the answer adds `CostedTextModel.__init__`, reached through the constructor call `CostedTextModel(...)`. The gold's call-by-name rule doesn't count constructors.
+  - `reach` in `scripts/offer/judge.py`: the answer adds `run_one`, a nested function passed by reference to `group.start_soon`. The gold only counts top-level functions and methods.
+- **Six rendered misses:**
+  - The same `generate.py` question (plus a wrong `CostedTextModel.over_budget`).
+  - **Two dropped leading underscores:** `_make_grader` became `make_grader`, and `_score_claim` became `score_claim`. The reasoning never contains the underscored name: `make_grader` appears 35 times and `_make_grader` 0 times. So a leading `_` is read as absent.
+  - **Three `unused` misses:** functions called unused even though they are mentioned elsewhere in the file (`_coupon_discounts`, `c_ref_cents`, `_size_comparison`), and `grade_cart` given instead of `grade`. The mention is missed when scanning the pages.
+
+**Reading:**
+- **Structural questions with line numbers are solved at the target config.** `block` (innermost enclosing block, by line number) and `returns` score 1.000 rendered, the same as text.
+- **Whole-file scans lose a little.** On `unused`, rendered drops to 0.842 against text's 1.000.
+- **Leading underscores are a legibility issue at 12 px**, worth checking in the readback data and a target for SFT.
+- **Rendered still costs more completion tokens** (3.2×), but the total stays about the same as text.
+
 ## Conclusion
 
 **Model: Inkling-2-Mini, not Glimmer.**
@@ -521,8 +562,12 @@ Line-number misses (answer − gold): base 8 (−1 ×3, +1 ×5); ls125 2 (+1 ×2
 - Lookup and structure questions carry over well: containing function, callers, defaults and methods score 0.92–1.00 at either spacing.
 - Line numbers need the wider spacing. Zebra row shading doesn't help.
 - Reading pages costs 3.6–5.6× the completion tokens of reading text. Prompt plus completion is still below text: 343,020 at 1.0 and 335,926 at 1.25, against 455,649.
-- The questions are easy in text (1.000), so they can't separate finer comprehension differences. Harder questions are next.
+- Harder questions (C3, 86 questions on 35 files) at the target 1.84×: rendered 0.930 exact against text 0.977. Text's 2 misses come from ambiguous wording.
+  - Block nesting and return lines by line number: 1.000 in both.
+  - Whole-file scans (`unused`): 0.842 rendered against 1.000 text.
+  - Leading underscores are sometimes read as absent (`_make_grader` → `make_grader`).
+  - Prompt plus completion tokens are about equal to text (354,189 vs 351,716).
 
-**Decisions (PLAN.md decision log, 2026-12-06):** continue with Inkling-2-Mini (track `ft-inkling`). Target: plain + indent DejaVu 12 px, 40 px cells; stretch: half-packed `[N:K]` 12 px. **Open:** line spacing 1.0 (2.29×) or 1.25 (1.84×) for the target.
+**Decisions (PLAN.md decision log, 2026-12-06):** continue with Inkling-2-Mini (track `ft-inkling`). Target: plain + indent DejaVu 12 px, 40 px cells; stretch: half-packed `[N:K]` 12 px. **Target, decided after C2:** line spacing 1.25 (`plain-dejavu-12px-ls125-c40-v0`, 1.84×). Denser configs come later, after SFT works on this one. **Phase 1 is closed with this experiment (2026-12-06).** Not covered: test logs and prose rendering of tool output; to be tested in Phase 3 with real trajectories.
 
 **Spend:** Glimmer on OpenRouter $2.685118 in total. That is $2.682877 summed over all 1,139 stored records (stage A $0.817428, smoke_v0 $0.025061, B $0.255541, B2 $0.339060, B3 $0.731588, high reasoning $0.514200; per-stage figures are rounded sums), plus $0.002241 for the preflight, taken from its run log because `preflight.json` stores no cost. All Inkling runs used Tinker's free variant, which reports no cost.

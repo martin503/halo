@@ -7,6 +7,7 @@
 # Project Context
 
 - **Purpose:** `vtc` (visual-text compression) measures how well Inkling-2-Mini (`thinkingmachines/Inkling-2-Mini`) solves agentic coding tasks when parts of its context are rendered as images. It also builds the data to post-train Inkling-2-Mini with Halo so it keeps its text-mode performance under rendering. This is our entry in the White Circle Halo Competition (track `ft-inkling`; we switched from Muse Glimmer 30B and `ft-meta` on 2026-12-06, see `PLAN.md`).
+- **Inference:** Inkling-2-Mini runs on Tinker (Thinking Machines' sampling API, `vtc.providers.tinker`): the free variant `thinkingmachines/Inkling-2-Mini:peft:65536:free` by default, the paid `:peft:262144` variant only if needed. Needs `TINKER_API_KEY`.
 - **Plan and decisions:** `PLAN.md` in this directory is the source of truth for goals, phases and the decision log. Read it before starting work, and add to the decision log when a decision is made.
 - **Entry points:** the `vtc` CLI (`uv run vtc <command>`): `probe`, `run`, `grade`, `build-sft`, `train`, `report`.
 - **Where this lives:** `packages/vtc/` inside our fork of `whitecircle/halo` (`competition` branch). The rest of the repo is Halo.
@@ -52,7 +53,7 @@ Never commit, push, or run any git command that changes repository state. I hand
 
 ## Money, Secrets and Results
 
-- **Commands that spend credits** (Meta, Baseten, Nebius, OpenRouter APIs; Modal or HF Jobs GPUs and sandboxes): never launch one without my explicit go-ahead. First state its scope (tasks × samples × levels), the hardware, and a rough cost estimate. Every such CLI command has `--dry-run` and an explicit `--max-tasks` cap.
+- **Commands that spend credits** (Meta, Baseten, Nebius, OpenRouter APIs; Tinker's paid variants; Modal or HF Jobs GPUs and sandboxes; Baseten sandboxes): never launch one without my explicit go-ahead. First state its scope (tasks × samples × levels), the hardware, and a rough cost estimate. Every such CLI command has `--dry-run` and an explicit `--max-tasks` cap.
 - Secrets come only from environment variables. Never write keys into configs, logs, test cassettes or experiment outputs. Nothing secret goes into the repo or its history (a competition rule).
 - **Never invent, estimate or round numbers in results.** Every reported number comes from a run record. If a number isn't backed by a record, say so.
 - Every run record holds the git SHA, a `git_dirty` flag, provider, model or adapter, render config ID, rendering level, seed and task subset. Render configs are versioned; never edit one that already has results.

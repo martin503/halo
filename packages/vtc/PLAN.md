@@ -13,7 +13,7 @@ The goal: take **Inkling-2-Mini** (`thinkingmachines/Inkling-2-Mini`), render mo
 
 If rendering works at some level, we **post-train Inkling-2-Mini with Halo** so it keeps its text-mode performance at the highest useful compression level.
 
-We started with Muse Glimmer 30B. The Phase 1 probe showed it can't read renders at a useful compression, while Inkling-2-Mini reads plain code with explicit indentation at about 2.3×, so we switched on 2026-12-06 (decision log, `experiments/261205_readback_probe/README.md`). **The open question now is whether reading carries over to understanding and to agentic work** (Phase 1 stage C, then Phase 3).
+We started with Muse Glimmer 30B. The Phase 1 probe showed it can't read renders at a useful compression, while Inkling-2-Mini reads plain code with explicit indentation at about 2.3×, so we switched on 2026-12-06 (decision log, `experiments/261205_readback_probe/README.md`). Stage C showed reading carries over to code understanding at the target config (1.84×). **The open question now is whether it carries over to agentic work** (Phase 2 baseline, then Phase 3).
 
 ### Hypotheses
 
@@ -34,7 +34,7 @@ Submission details are out of scope until rendering is shown to work. See `compe
 
 | What | Where |
 |---|---|
-| Data generation and baselines (text mode) | Tinker sampling for Inkling-2-Mini: the free variant `thinkingmachines/Inkling-2-Mini:peft:65536:free`, plus about $10 on the paid one. To decide: whether Tinker's rate and context limits carry agent runs, or we self-host vLLM (`halo:vllm-0.1.dev25249`, the Inkling 2 build) on Modal. |
+| Data generation and baselines (text mode) | Tinker sampling for Inkling-2-Mini: the free variant `thinkingmachines/Inkling-2-Mini:peft:65536:free`, plus about $10 on the paid one. Phase 2 starts on the free variant (decision log); the pilot shows whether its rate and context limits carry agent runs, else the paid variant or self-hosted vLLM (`halo:vllm-0.1.dev25249`, the Inkling 2 build) on Modal. |
 | Rendering sweeps and probes | Tinker, token-level prompts (`ModelInput` with `ImageChunk`s); each prompt's length is asserted equal to the local processor's count. (Glimmer probes ran on OpenRouter pinned to DeepInfra bf16.) |
 | Task sandboxes (rollouts, grading) | Modal Sandboxes (Halo has a `modal` sandbox backend). Baseten Sandboxes as a second option. |
 | Training (Halo) | **Modal and HF Jobs ($200 + $150), on H200.** |
@@ -48,10 +48,11 @@ Submission details are out of scope until rendering is shown to work. See `compe
 
 - MoE: hidden 2304, 24 layers, 128 routed experts (top-8). Layers 6–17 are looped three times per forward. The release ships NVFP4/MXFP8 experts; `from_pretrained` dequantizes them to bf16 (52.8 GB) (`agent-docs/models/inkling2.md`).
 - **Images (measured, HF revision `fcd43a4`):** the processor does not resize. It pads to 40×40 px patches, one token per patch, and wraps each image in `<|content_image|>…<|end_message|>`. So a page sized in multiples of 40 reaches the model as drawn. At equal font size it costs about 2.6× fewer tokens than Glimmer's 28 px cells.
-- **Chat:** the template has no generation prompt; the model writes its own `<|message_model|><|content_thinking|>…` header. Thinking effort is the template kwarg `reasoning_effort` (`low` → "Thinking effort level: 0.2"). Sampling: temperature 1.0 (`generation_config.json`).
+- **Chat:** the template has no generation prompt; the model writes its own `<|message_model|><|content_thinking|>…` header. Thinking effort is the template kwarg `reasoning_effort`: none 0.0, minimal 0.1, low 0.2, medium 0.7, high 0.9 (the template's default), xhigh/max 0.99, or a number in [0, 0.99]. The Phase 1 probes used low. Sampling: temperature 1.0 (`generation_config.json`).
 - **Reasoning length:** at effort low it often spends 4k+ tokens reasoning on hard pages. Probes use an 8,192-token cap (16,384 for transcription); 4,096 truncated many replies.
-- Reported SWE-bench Verified: unknown to us. Our text-mode run with our fixed harness is the baseline.
-- **Always count tokens with Inkling's processor** (`experiments/261205_readback_probe/inkling.py` for now), never a formula.
+- **Reported SWE-bench Verified: 79.2%, "bash only"** (model card; DeepSWE and SWE-bench Pro rows name mini-swe-agent v2.4.6). The card, the announcement, the vLLM recipe and the tinker-cookbook eval README give no reasoning effort, temperature, token or turn limits, or number of runs for it. We assume the template default, effort high (0.9); to be confirmed with Thinking Machines. Our own text-mode run with our fixed harness is the baseline, not 79.2%.
+- The model card warns of repetitive reasoning loops, especially when debugging, and recommends limits on output tokens and agent turns.
+- **Always count tokens with Inkling's processor** (`vtc.render.tokens`), never a formula. Each image adds its patches plus 3 tokens for its own message segment (`<|message_user|><|content_image|>…<|end_message|>`). `image_cost` counts both. The Phase 1 experiment counted patches only, so its compression figures are slightly higher than `src` will report.
 
 ### Muse Glimmer 30B (dropped 2026-12-06; kept for reference)
 
@@ -119,20 +120,20 @@ packages/vtc/
   uv.lock
   src/vtc/
     render/          # pure, deterministic text -> page images
-      layouts/       #   packed_code, prose, logs (one module each)
+      layouts/       #   plain.py (plain, plainindent: the target), packed.py
       fonts/         #   pinned font files (license noted)
       pages.py       #   page sizing under the token cap, multi-page split
-      tokens.py      #   token accounting via the target model's processor (cached; Glimmer only so far)
+      tokens.py      #   token accounting via Inkling-2-Mini's processor (cached)
       cache.py       #   content-hash segment cache
     context/         # policy: which parts of a trajectory get rendered
       levels.py      #   L0 (text) ... L5 (everything renderable)
       apply.py       #   messages -> messages with image parts, per level
     providers/       # inference adapters behind ONE interface
-      base.py        #   chat(messages, tools, sampling) -> (message, usage, logprobs?)
-      openai_compat.py
-      meta.py, baseten.py, nebius.py, vllm.py   # mostly config + quirks
-    sandboxes/       # task execution: modal.py, baseten.py, local.py
-    harness/         # agent loop: tools (bash, file view/create/str_replace), stop rules
+      base.py        #   ChatProvider: chat(messages, sampling) -> Completion (no tools yet)
+      tinker.py      #   Inkling-2-Mini on Tinker: token-level prompts with image chunks (done)
+      vllm.py        #   only if Tinker falls short (self-hosted Inkling 2 build)
+    agent/           # mini-swe-agent glue: our Model class (Tinker), rendering of past observations
+                     #   at query time (Phase 3). Sandboxes and the agent loop come from mini-swe-agent.
     tasks/           # swebench_verified (fixed subset), r2e_gym, swe_rebench (optional)
     traces/          # canonical trajectory schema (text only), filtering, dedup
     sft/             # trace + render config -> Halo SFT rows (image parts)
@@ -176,16 +177,35 @@ Rendering spec v0 (iterate from here):
 
 Probe (cheap, run before any agent eval):
 - [x] Render code (our private repo) with each layout and font size, and ask the model to reproduce lines X–Y verbatim. Done in `experiments/261205_readback_probe/` (stages A, B, B2, B3) on Glimmer and Inkling-2-Mini. Test logs not yet covered.
-- [x] Ask questions that need understanding rather than copying (stage C, Inkling, target config). 134 AST-graded questions on 40 whole files (1–4 pages): rendered 0.910 exact vs text 1.000. Without line-number questions it is 0.960. All 8 line-number misses are off by one; 2 structure errors put top-level functions inside the class above them. Rendered reading costs 5.6× the completion tokens (2.18× fewer prompt tokens). Not yet covered: test-log questions ("which test failed and why"), and questions hard enough to separate text from rendered more finely.
+- [x] Ask questions that need understanding rather than copying (stage C, Inkling, target config). 134 AST-graded questions on 40 whole files (1–4 pages): rendered 0.910 exact vs text 1.000. Without line-number questions it is 0.960. All 8 line-number misses are off by one; 2 structure errors put top-level functions inside the class above them. Rendered reading costs 5.6× the completion tokens (2.18× fewer prompt tokens). Harder questions (C3, 86 on 35 files) at the 1.84× target: rendered 0.930 vs text 0.977. Block nesting and return lines by line number are 1.000 in both. Whole-file `unused` scans fall to 0.842 rendered. Leading underscores are sometimes read as absent. Prompt plus completion tokens are about equal to text. **Phase 1 closed 2026-12-06.** Test logs and prose tool output were not probed; Phase 3 measures them on real trajectories.
 - [x] Pick configurations on the accuracy vs. compression frontier. **Go/no-go passed for Inkling-2-Mini:**
-  - **Target:** plain + indent, DejaVu Sans Mono 12 px on 40 px cells (`N│K│text` per row, K = leading spaces). 2.54× (2.26× with the format spec paid per request); content 0.856, indentation 0.951, character accuracy 0.953 at an 8k cap.
-  - **Stretch:** half-packed `[N:K]` at 12 px, width 40 (2.49×; content 0.680, indentation 0.916, character accuracy 0.892).
+  - **Target (`plainindent-dejavu-12px-ls125-c40-v0`):** plain + indent, DejaVu Sans Mono 12 px, line spacing 1.25 (18 px rows), on 40 px cells. One source line per row as `N│K│text`, K = leading spaces. Whole-file compression 1.84× (with the format spec paid per request). Stage C: 0.963 exact on 134 whole-file questions (text 1.000), line-number questions 0.939.
+  - At line spacing 1.0 the same config compresses 2.29× but reads line numbers off by one (0.758). Readback at 1.0: content 0.856, indentation 0.951, character accuracy 0.953.
+  - **Later, after SFT shows the target works:** denser configs such as half-packed `[N:K]` 12 px (2.49×; content 0.680, indentation 0.916, character accuracy 0.892) or plain + indent 10 px (2.93×). These need fine-tuning to read well. A first SFT step on pure OCR (page → text) may be needed to teach the format.
   - Glimmer failed the gate: nothing at ≥ 1.5× with content above 0.75.
+
+### Phase 1.5: training feasibility (before any Phase 2 spending)
+
+Halo's only measured Inkling-2-Mini SFT setup is LoRA at EP1 on one H200 with the allocator capped at 94 GiB: rows of 9,843 tokens peak at 91.5 GiB, 12.8k runs out of memory, about 4.4 GiB per 1,000 tokens past 49 GiB of weights (`agent-docs/models/inkling2.md#inkling-2-mini`). Halo refuses CP, TP and PP for Mini, so one row must fit on one GPU. Image rows for Inkling 2 are not verified in Halo. If long image rows can't be trained, the project doesn't work on Inkling.
+
+- [x] Image rows: an Inkling-2-Mini SFT row with rendered pages (target config) goes through Halo's VLM data path and trains for a few steps. **Passed** on one H200 (`experiments/261206_inkling_image_sft/`): images in user turns and in tool messages beside native tool calls; Halo's token counts equal our processor's.
+- [x] Length sweep: peak memory and step time against row length on larger GPUs (B200, B300 if available), until out of memory. **Done** (`experiments/261206_inkling_sft_context/`): H200 trains 19,155-token image rows (about 10 s per step), 26,272 runs out of memory; B300 trains 50,048 (about 22 s per step), 64,723 runs out of memory. The limit is the full-vocabulary fp32 logits built at every position (19.58 GiB at 26k, 48.24 GiB at 64k), because Halo refuses Liger's fused linear cross-entropy for Inkling 2 (logit softcap, vocabulary cut, multimodal wrapper).
+- [ ] If one GPU tops out too low: EP ≥ 2 over frozen quantized experts (supported for Mini, not measured).
+- [ ] Decide: the row length we can train, and whether Inkling stays.
 
 ### Phase 2: text-mode baseline
 
-- [ ] Fix the harness: bash tool plus file view/create/str_replace tool, Inkling native tool calls, a fixed thinking effort (to choose), temperature 1.0, fixed max turns and context budget. Never change it after this point.
-- [ ] Fix a **subset of 100–150 SWE-bench Verified instances** and commit their IDs. At p≈0.75 the standard error is about 4.3pp for 100 tasks.
+- [ ] Fix the harness. Never change it after this point.
+  - **Harness:** [mini-swe-agent](https://github.com/swe-agent/mini-swe-agent) **v2.4.6** (pinned; MIT). It is bash only, with a linear message history, and is the version Thinking Machines used for their DeepSWE/SWE-bench Pro rows.
+  - **Run:** its SWE-bench runner with `swebench.yaml` + `swebench_modal.yaml`. Each instance runs in a Modal sandbox (SWE-ReX) on the official SWE-bench image. Config defaults: step limit 250, 60 s command timeout.
+  - **Model:** Inkling through a `vtc` model class implementing mini-swe-agent's `Model` protocol on top of `TinkerProvider`. It renders the bash tool through Inkling's template and parses Inkling's tool calls.
+  - **Sampling:** effort **high (0.9)**, temperature 1.0.
+  - **Format:** native tool calls (the default `swebench.yaml`), in Inkling's own format (`<|message_model|>bash<|content_invoke_tool_json|>{"name":"bash","args":{...}}`). `TinkerProvider` gets tools, the tool role and tool-call parsing.
+  - **Output cap:** 16,384 tokens per step, fixed (not lowered as the context fills).
+  - **Context overflow** ends the instance with status `ContextOverflow`: unresolved, and reported as its own count. Tinker free limits prompt + reply to 65,536 tokens and refuses prompts over 65,530; a reply cut at the context end also counts as overflow.
+  - **Past thinking: kept** (decided by the pilot, see the decision log).
+- [x] Pilot of about 10 instances on the free variant first, as an experiment (`experiments/YYMMDD_swebench_pilot/`), past thinking kept and dropped: context use against its 65,536 tokens, wall time per instance, truncations, reasoning loops, sandbox cost. Subset selection is part of it. Then the harness goes to `src/` and runs the full subset. **Done** (`experiments/261206_swebench_pilot/`): keep 8/10 submitted, 2 out of context; drop 6/10, 4 out of context, 3× the completion tokens. Instances take about 3–10 minutes; no Tinker errors at 10 concurrent instances. Not graded yet.
+- [ ] Fix a **subset of 100 SWE-bench Verified instances** and commit their IDs. At p≈0.75 the standard error is about 4.3pp for 100 tasks. Picked in the pilot (`experiments/261206_swebench_pilot/subset.json`: 100 instances, proportional to repo size, seed 20261206); to be committed under `configs/` when the harness moves to `src/`.
 - [ ] Run text mode, at least 2 seeds. Grade with the SWE-bench harness (it supports Modal).
 
 ### Phase 3: the rendering ladder (ablation)
@@ -204,7 +224,7 @@ Report for each level:
 - Prompt tokens per task.
 - Completion tokens per task (watch for longer thinking).
 
-Also check whether the chat template renders image parts inside tool-role messages. If it doesn't, decide how rendered observations enter the conversation and log the decision.
+Rendering hooks into our mini-swe-agent `Model` class. `query()` receives the text history (which mini-swe-agent also saves as the trajectory) and renders the chosen observations into images before calling Tinker. Inkling's template (revision `fcd43a4`) accepts images in user and tool messages only; system and assistant messages raise "Image content is only supported for user and tool messages". So L1/L2 fit as image parts in tool messages, but L3 (past assistant turns) and L4 (system prompt, and the tool declaration, which the template writes as JSON in its own system segment) need a different placement, to be decided and logged before Phase 3.
 
 Pick the **target level** for training: the highest level with a meaningful but recoverable drop.
 
@@ -234,6 +254,7 @@ Pick the **target level** for training: the highest level with a meaningful but 
 - [ ] Start from `examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml` (LoRA r16 on the text tower's attention, one H200). Switch to our image dataset. Rows up to about 9.8k tokens fit (91.5 GiB); 12.8k ran out of memory, and Inkling 2 takes no CP. Rendering shortens the rows, but long trajectories must be cut to fit.
 - [ ] First check that Halo's VLM data path takes Inkling 2 image rows. The docs verify image SFT for Inkling v1 (`processing_inkling`), not for Inkling 2.
 - [ ] Run on H200 via Modal or HF Jobs.
+- [ ] (For denser configs later) consider a first SFT stage on pure OCR, page to text, so the model learns the format before trajectories. Mix in trajectory rows so instruction following doesn't regress.
 - [ ] Smoke run first (about 20 steps), then the full run. Check the adapter loads in transformers+PEFT and serves (Mini's adapters have no verified serving path yet: Halo refuses adapter sync for Mini; `export_engine_adapter.py` covers Inkling 2).
 
 ### Phase 7 (optional): CAPS-style self-distillation in Halo
@@ -252,12 +273,16 @@ Online RL is out of scope.
 
 ## 8. Risks and open questions
 
-- Line numbers read from pages are off by one about a quarter of the time (stage C). An agent that addresses code by line number (view ranges) may need a wider margin or larger line spacing.
+- **Context on the free variant (65,536 tokens).** tinker-cookbook's SWE-bench eval reports 0% for Qwen3.5-35B-A3B because "65K context too small — all ctx overflow". Effort high plus 250 steps may overflow too. The pilot measures it. The fallback is the paid `:peft:262144` variant (decision log, 2026-12-06).
+- mini-swe-agent runs instances in threads and calls `Model.query` synchronously. Our async `TinkerProvider` gets a sync bridge in the model class. That's a deliberate exception to the anyio-only rule, confined to that adapter.
+
+- Line numbers read off pages: off by one on 8/33 questions at line spacing 1.0. Line spacing 1.25 (the target) cuts that to 2/33. Zebra row shading didn't help.
 - Completion tokens: reading pages costs about 5.6× the completion tokens of reading text (stage C, effort low). Phase 3 must compare total cost, not just context size.
+- Leading underscores (`_name`) are sometimes read as absent at 12 px (2 cases in stage C3). That matters for exact identifiers in tool calls; check it in readback data and target it in SFT.
 - Inkling-2-Mini image-row SFT in Halo is not documented as verified; LoRA rows are capped near 9.8k tokens on one H200.
 - Serving a trained Mini adapter for eval: no verified path yet.
 - Inkling spends many reasoning tokens on hard pages (truncation at 4k was common). Rendering may raise completion tokens more than it saves in context. Track completion tokens.
-- ~~Whether the chat template supports images in tool-role messages.~~ It does (2026-12-05).
+- ~~Whether the chat template supports images in tool-role messages.~~ Glimmer's does (2026-12-05), and so does Inkling's (2026-12-06). Inkling's rejects images in system and assistant messages (see Phase 3).
 - Silent resampling (Glimmer only: past 4096 cells, or sides not multiples of 28). Inkling pads to 40 px instead; pages are sized in multiples of 40 so nothing is padded.
 - Provider-side image resizing on OpenRouter/DeepInfra (checked per request against the local processor count).
 - Rendered context may increase thinking length. Track completion tokens.
@@ -281,3 +306,15 @@ Online RL is out of scope.
 | 2026-12-06 | **Target render config: plain + indent, DejaVu Sans Mono 12 px, 40 px cells** (one source line per row, `N│K│text`). Stretch: half-packed `[N:K]` 12 px, width 40. Flowing packed code dropped. | Packed code stays at content ≤ 0.38 on both models with any marker (`⏎N│K│`, `<N,K>`, `[N:K]`, `«N\|K»`). Half-packed `[N:K]` on Inkling: 2.49×, content 0.680, below plain + indent 10 px (2.93×, content 0.767). |
 | 2026-12-06 | If a packed layout is used, the line marker is `[N:K]`, not `⏎N│K│`. | Verbatim marker recall in transcription: `[N:K]` 0.782 (Glimmer) / 0.566 (Inkling) vs `⏎N│K│` 0.025 / 0.024. Caveat: it resembles Python slices; a line containing a full `[N:K]` is rejected by the renderer. |
 | 2026-12-06 | Inkling probes run on Tinker's free variant (`:peft:65536:free`), thinking effort low, 8,192-token cap (16,384 for transcription). | 4,096 truncated many replies. At 8k, plain + indent truncation went to 0 of 30. |
+| 2026-12-06 | **Target render config: plain + indent, DejaVu 12 px, line spacing 1.25, 40 px cells (`plainindent-dejavu-12px-ls125-c40-v0`), 1.84×.** It supersedes line spacing 1.0 (2.29×). Denser configs (half-packed `[N:K]`, 10 px) wait until SFT works on this one, possibly with an OCR-first SFT stage. | Stage C2 (134 whole-file questions, Inkling): line-number questions 0.758 → 0.939, all questions 0.910 → 0.963, completion tokens 145,741 → 94,594. Prompt plus completion is about equal (343,020 vs 335,926). Zebra shading didn't help. |
+| 2026-12-06 | **Phase 1 closed.** The target config `plainindent-dejavu-12px-ls125-c40-v0` (1.84×) goes on to Phase 2/3. Test logs and prose tool output were not probed separately. | Stage C3 harder questions: rendered 0.930 vs text 0.977 exact, with equal total tokens. Line-number and nesting questions are at 1.000. Remaining gaps are whole-file scans and leading underscores. |
+| 2026-12-06 | **Phase 2 (text-mode baseline) runs on Tinker's free variant** (`thinkingmachines/Inkling-2-Mini:peft:65536:free`). Fall back to the paid variant or self-hosted vLLM only if it turns out too slow, its 65,536-token context is too small for our trajectories, or it is rate-limited. | It's free, already works end to end from the probe, and serves the exact model we train. The risks are throughput and context length; both are measured in the first Phase 2 runs. |
+| 2026-12-06 | **Phase 1 code promoted to `src/`:** the `plainindent` layout with a page-height cap (`render_plainindent`, target config in `configs/render/plainindent-dejavu-12px-ls125-c40-v0.yaml`, PyYAML added); `vtc.render.tokens` switched from Glimmer to Inkling-2-Mini (Glimmer token code and tests deleted); `vtc.providers` (a `ChatProvider` protocol and `TinkerProvider`, async). The Tinker sandbox TLS workaround is in `src`, active only when `SSL_CERT_FILE` is set. Readback and QA scoring stay in the experiment. | The renderer reproduces all 40 stage C2/C3 target pages byte for byte. The provider's prompt length is asserted equal to the processor's count on every call. A real free-variant call passes as a network test. |
+| 2026-12-06 | **Reasoning effort high (0.9) for all agent runs** (baseline, rendered, eval). | The template's default, and our best guess for the published 79.2%: no source states the effort used. To be confirmed with Thinking Machines; if they name another level, switch before the full baseline. |
+| 2026-12-06 | **Harness: mini-swe-agent v2.4.6 (bash only), SWE-bench runner on Modal sandboxes.** It replaces our own planned harness (bash + file view/create/str_replace). | Matches the published bash-only setup and the version Thinking Machines used for their mini-swe-agent rows. Less code of our own. Its linear text history fits "trajectories stored as text, rendered at load time". |
+| 2026-12-06 | **Phase 2 harness settings:** native tool calls; 16,384 output tokens per step, fixed; context overflow ends an instance as `context_overflow` (unresolved, counted separately); past thinking kept vs dropped decided by the pilot; subset of 100. Pilot and subset selection run as an experiment first; the harness moves to `src/` after. | Native calls are mini-swe-agent's default and Inkling's trained format, and put observations in tool messages, where Inkling accepts images. Free-variant context is the main unknown; the pilot measures it before anything is frozen. |
+| 2026-12-06 | **Training feasibility check (Phase 1.5) before spending on Phase 2.** | Halo trains Mini only on one GPU per row (no CP/TP/PP); the one measured setup fits rows up to about 9.8k tokens, and Inkling 2 image rows are unverified in Halo. Agent trajectories will be longer than that, so this decides whether Inkling works for us at all. |
+| 2026-12-06 | **Phase 1.5 results: Halo trains Inkling-2-Mini image rows**, up to at least 19,155 tokens per row on one H200 and 50,048 on one B300 (Modal, $8.99/h). Not yet decided: which GPU, and whether to cut logit memory in Halo. | Smoke test and length sweep (exploratory, `experiments/261206_inkling_image_sft/`, `experiments/261206_inkling_sft_context/`). Both out-of-memory failures are the full fp32 logits, not activations. |
+| 2026-12-06 | **Keep past thinking in the agent's context** (`keep_past_thinking: true`). | Pilot, 10 instances × 2 modes (exploratory): keep submitted 8/10 vs 6/10, 2 vs 4 out of context, 195,095 vs 602,511 completion tokens, 461 vs 709 model calls. Dropping it made Inkling re-derive and loop (one instance: 12 replies at the 16,384 cap, 54 minutes). It also lets SFT train a trajectory as one row. |
+| 2026-12-06 | **Agent runs use Tinker's paid variant** (`thinkingmachines/Inkling-2-Mini:peft:262144`) for every task, baseline and Phase 3 alike, not paid only for tasks known to be long. Per-call seeds are fixed (run seed × 1,000,000 + call index) and per-task tokens (prompt, cache hits, completion) are recorded, so tasks that stayed under 65,530 can later be rerun on the free variant. | Free is the same model: the same seed gave replies of identical length on both (speed test, `experiments/261206_swebench_pilot/`). Paid is 1.69× faster (2× on long replies) and removes 65k overflows (2/10 in the pilot), for about $3.50 per 100-instance seed (third-party prices, prefix cache confirmed). Paid only for tasks known to be long would be a retry-on-failure policy that inflates the baseline, and rendering changes which tasks overflow. A free rerun only reproduces a paid trajectory if the sandbox outputs are deterministic too: check before relying on it. |
+| 2026-12-06 | **Agent harness in `src/vtc/agent/`, run as `vtc run <configs/runs/*.yaml> --seed --max-tasks [--dry-run] [--allow-dirty]`.** It drives mini-swe-agent 2.4.6's agent, SWE-bench config and Modal environment per instance, stops each sandbox when its instance ends, and writes one `TaskRecord` per instance (`runs/<config>-s<seed>/records/`). Modal sandboxes: 1 CPU + 2 GiB. | mini-swe-agent's runner never stops its sandboxes: each pilot sandbox idled to its 1-hour limit at Modal's sandbox rate (3× function rates), about $8 for 20 instances that used about 3 sandbox-hours. Our own loop also gives resumable records with git SHA and dirty flag. |

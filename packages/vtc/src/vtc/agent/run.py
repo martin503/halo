@@ -1,0 +1,314 @@
+import json
+import subprocess
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from loguru import logger
+from minisweagent import __version__ as mini_version
+from minisweagent.agents.default import DefaultAgent
+from minisweagent.config import builtin_config_dir, get_config_from_spec
+from minisweagent.environments.extra.swerex_modal import SwerexModalEnvironment
+from minisweagent.models import get_model
+from minisweagent.run.benchmarks.swebench import get_sb_environment
+from minisweagent.utils.serialize import recursive_merge
+from pydantic import BaseModel, ConfigDict, Field
+from tqdm import tqdm
+
+from vtc.agent.records import TaskRecord, usage_fields
+from vtc.render.tokens import ReasoningEffort
+
+PACKAGE_ROOT = Path(__file__).parents[3]
+RUNS_DIR = PACKAGE_ROOT / 'runs'
+# Modal bills sandboxes at 3x its function rates (modal.com/pricing, 2026-12-06).
+SANDBOX_USD_PER_CORE_SECOND = 0.00003942
+SANDBOX_USD_PER_GIB_SECOND = 0.00000667
+
+
+class Prices(BaseModel):
+    """USD per million tokens, used only for the run summary's cost estimate."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    input: float
+    cached_input: float
+    output: float
+    source: str
+
+
+class Sandbox(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    cpu: float = Field(gt=0)
+    memory_mib: int = Field(gt=0)
+    runtime_timeout_seconds: float = Field(gt=0)
+
+
+class RunConfig(BaseModel):
+    """A versioned agent-run config (configs/runs/<id>.yaml). Never edit one that has results."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    id: str
+    tasks: str  # path under the package root to a task-subset file
+    level: Literal['L0']  # rendering levels come with Phase 3
+    render_config: str | None = None
+    model: str
+    effort: ReasoningEffort
+    max_tokens: int = Field(gt=0)
+    temperature: float
+    keep_past_thinking: bool
+    step_limit: int = Field(gt=0)
+    wall_time_limit_seconds: int = Field(gt=0)
+    workers: int = Field(gt=0)
+    sandbox: Sandbox
+    prices: Prices
+
+
+class TaskSubset(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    id: str
+    dataset: str
+    split: str
+    selection: str
+    instance_ids: list[str]
+
+
+def load_yaml_model[M: BaseModel](cls: type[M], path: Path) -> M:
+    """A config from its YAML file; the file must be named after the config's id."""
+    model = cls.model_validate(yaml.safe_load(path.read_text()))
+    if getattr(model, 'id') != path.stem:
+        raise ValueError(
+            f'{path.name} holds config {getattr(model, "id")!r}; name the file after it'
+        )
+    return model
+
+
+def run(
+    config_path: Path, seed: int, max_tasks: int, dry_run: bool, allow_dirty: bool
+) -> list[TaskRecord]:
+    """Run the agent on the config's tasks under one seed; resumable (skips finished tasks)."""
+    config = load_yaml_model(RunConfig, config_path)
+    subset = load_yaml_model(TaskSubset, PACKAGE_ROOT / config.tasks)
+    run_id = f'{config.id}-s{seed}'
+    run_dir = RUNS_DIR / run_id
+    done = finished_instances(run_dir)
+    todo = [i for i in subset.instance_ids if i not in done][:max_tasks]
+    sandbox_cap = len(todo) * sandbox_usd(config.sandbox, config.sandbox.runtime_timeout_seconds)
+    logger.info(
+        f'{run_id}: {len(todo)} to run, {len(done)} finished, {config.workers} workers, '
+        f'model {config.model}; sandbox cost cap ${sandbox_cap:.2f}'
+    )
+    if dry_run or not todo:
+        return []
+    git_sha, git_dirty = git_state()
+    if git_dirty and not allow_dirty:
+        raise SystemExit(
+            'the git tree is dirty: commit first, or pass --allow-dirty (exploratory)'
+        )
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    mini_config = build_mini_config(config, seed)
+    (run_dir / 'run.json').write_text(
+        json.dumps({'config': config.model_dump(), 'mini_config': mini_config}, indent=2)
+    )
+    instances = load_instances(subset, todo)
+    common = {
+        'run_id': run_id,
+        'task_subset': subset.id,
+        'git_sha': git_sha,
+        'git_dirty': git_dirty,
+        'harness': f'mini-swe-agent {mini_version}',
+        'provider': 'tinker',
+        'model': config.model,
+        'effort': config.effort,
+        'level': config.level,
+        'render_config_id': config.render_config,
+        'seed': seed,
+    }
+    records = run_instances(instances, mini_config, run_dir, common, config)
+    log_summary(records, config)
+    return records
+
+
+def run_instances(
+    instances: list[dict], mini_config: dict, run_dir: Path, common: dict, config: RunConfig
+) -> list[TaskRecord]:
+    records: list[TaskRecord] = []
+    with ThreadPoolExecutor(max_workers=config.workers) as pool:
+        futures = [
+            pool.submit(run_instance, inst, mini_config, run_dir, common, config.max_tokens)
+            for inst in instances
+        ]
+        for future in tqdm(
+            as_completed(futures), total=len(futures), desc='instances', unit='task'
+        ):
+            record = future.result()
+            records.append(record)
+            logger.info(
+                f'{record.instance_id}: {record.exit_status}, {record.model_calls} calls, '
+                f'peak prompt {record.peak_prompt_tokens}, {record.wall_seconds:.0f} s'
+            )
+    return records
+
+
+def run_instance(
+    instance: dict, mini_config: dict, run_dir: Path, common: dict, max_tokens: int
+) -> TaskRecord:
+    """One instance as mini-swe-agent's SWE-bench runner does it, then the sandbox is stopped.
+
+    An exception is recorded as the task's error (an infrastructure failure, rerun next time).
+    """
+    instance_id = instance['instance_id']
+    trajectory = Path('trajectories') / f'{instance_id}.traj.json'
+    started = time.monotonic()
+    agent: DefaultAgent | None = None
+    env: SwerexModalEnvironment | None = None
+    error: str | None = None
+    try:
+        model = get_model(config=mini_config['model'])
+        created = get_sb_environment(mini_config, instance)
+        assert isinstance(created, SwerexModalEnvironment), f'expected a Modal sandbox: {created}'
+        env = created
+        agent = DefaultAgent(model, env, **mini_config['agent'])
+        agent.run(instance['problem_statement'])
+    except Exception as exc:
+        error = f'{type(exc).__name__}: {exc}\n{traceback.format_exc()}'
+        logger.error(f'{instance_id}: {type(exc).__name__}: {exc}')
+    finally:
+        # mini-swe-agent's runner never stops the sandbox; it would idle to its runtime timeout.
+        if env is not None:
+            env.stop()
+    data = agent.save(run_dir / trajectory, {'instance_id': instance_id}) if agent else {}
+    messages = data.get('messages', [])
+    info = data.get('info', {})
+    patch = info.get('submission') or ''
+    record = TaskRecord(
+        **common,
+        instance_id=instance_id,
+        exit_status=info.get('exit_status') or ('Error' if error else ''),
+        submitted=info.get('exit_status') == 'Submitted',
+        patch=patch,
+        **usage_fields(messages, max_tokens),
+        wall_seconds=round(time.monotonic() - started, 1),
+        error=error,
+        trajectory=str(trajectory),
+    )
+    write_record(run_dir, record)
+    return record
+
+
+_record_lock = threading.Lock()
+
+
+def write_record(run_dir: Path, record: TaskRecord) -> None:
+    with _record_lock:
+        path = run_dir / 'records' / f'{record.instance_id}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(record.model_dump_json(indent=2) + '\n')
+
+
+def finished_instances(run_dir: Path) -> set[str]:
+    """Instances with a record and no infrastructure error."""
+    finished = set()
+    for path in (run_dir / 'records').glob('*.json'):
+        record = TaskRecord.model_validate_json(path.read_text())
+        if record.error is None:
+            finished.add(record.instance_id)
+    return finished
+
+
+def build_mini_config(config: RunConfig, seed: int) -> dict[str, Any]:
+    """mini-swe-agent's swebench.yaml + swebench_modal.yaml, with our model, limits and sandbox."""
+    benchmarks = builtin_config_dir / 'benchmarks'
+    ours = {
+        'agent': {
+            'step_limit': config.step_limit,
+            'cost_limit': 0,
+            'wall_time_limit_seconds': config.wall_time_limit_seconds,
+        },
+        'environment': {
+            'runtime_timeout': config.sandbox.runtime_timeout_seconds,
+            'deployment_timeout': config.sandbox.runtime_timeout_seconds,
+            'modal_sandbox_kwargs': {
+                'cpu': config.sandbox.cpu,
+                'memory': config.sandbox.memory_mib,
+            },
+        },
+        'model': {
+            'model_class': 'vtc.agent.model.InklingTinkerModel',
+            'model_name': config.model,
+            'effort': config.effort,
+            'max_tokens': config.max_tokens,
+            'temperature': config.temperature,
+            'keep_past_thinking': config.keep_past_thinking,
+            'seed': seed,
+        },
+    }
+    specs = [benchmarks / 'swebench.yaml', benchmarks / 'swebench_modal.yaml']
+    return recursive_merge(*(get_config_from_spec(s) for s in specs), ours)
+
+
+def load_instances(subset: TaskSubset, instance_ids: list[str]) -> list[dict]:
+    from datasets import load_dataset  # heavy; only a real run needs it
+
+    wanted = set(instance_ids)
+    rows = [
+        r for r in load_dataset(subset.dataset, split=subset.split) if r['instance_id'] in wanted
+    ]
+    missing = wanted - {r['instance_id'] for r in rows}
+    if missing:
+        raise ValueError(
+            f'{len(missing)} instances not in {subset.dataset}: {sorted(missing)[:5]}'
+        )
+    return rows
+
+
+def git_state() -> tuple[str, bool]:
+    sha = subprocess.run(
+        ['git', 'rev-parse', 'HEAD'], cwd=PACKAGE_ROOT, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    status = subprocess.run(
+        ['git', 'status', '--porcelain', '--', '.'],
+        cwd=PACKAGE_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return sha, bool(status.strip())
+
+
+def sandbox_usd(sandbox: Sandbox, seconds: float) -> float:
+    per_second = (
+        sandbox.cpu * SANDBOX_USD_PER_CORE_SECOND
+        + sandbox.memory_mib / 1024 * SANDBOX_USD_PER_GIB_SECOND
+    )
+    return per_second * seconds
+
+
+def token_usd(records: list[TaskRecord], prices: Prices) -> float:
+    uncached = sum(r.prompt_tokens - r.cache_hit_tokens for r in records)
+    cached = sum(r.cache_hit_tokens for r in records)
+    output = sum(r.completion_tokens for r in records)
+    return (uncached * prices.input + cached * prices.cached_input + output * prices.output) / 1e6
+
+
+def log_summary(records: list[TaskRecord], config: RunConfig) -> None:
+    statuses: dict[str, int] = {}
+    for r in records:
+        statuses[r.exit_status] = statuses.get(r.exit_status, 0) + 1
+    failed = sum(1 for r in records if r.error is not None)
+    sandbox = sum(sandbox_usd(config.sandbox, r.wall_seconds) for r in records)
+    logger.info(
+        f'done {len(records) - failed}, failed {failed}; exit statuses {statuses}; tokens: '
+        f'prompt {sum(r.prompt_tokens for r in records):,} '
+        f'(cached {sum(r.cache_hit_tokens for r in records):,}), '
+        f'completion {sum(r.completion_tokens for r in records):,}; estimated cost: tokens '
+        f'${token_usd(records, config.prices):.2f} ({config.prices.source}), '
+        f'sandboxes ${sandbox:.2f} (wall time; not from a bill)'
+    )

@@ -2,9 +2,10 @@ import io
 
 import pytest
 from PIL import Image
+from pydantic import ValidationError
 
 from vtc.render.config import RenderConfig
-from vtc.render.layouts.plain import render_plain
+from vtc.render.layouts.plain import plainindent_rows, render_plain, render_plainindent
 
 
 def _config(**overrides: object) -> RenderConfig:
@@ -96,3 +97,37 @@ def test_row_shading_grays_every_other_row_background() -> None:
         'shaded': [255, 235, 255, 235],
         'default': [255, 255, 255, 255],
     }
+
+
+def _indent_config(**overrides: object) -> RenderConfig:
+    return _config(
+        layout='plainindent', cell_px=40, max_width_px=1800, max_height_px=120, **overrides
+    )
+
+
+def test_plainindent_rows_carry_number_and_indent() -> None:
+    rows = plainindent_rows(['def f():', '    return 1', ''], first_line=7)
+    assert rows == ['     7│0│def f():', '     8│4│return 1', '     9│0│']
+
+
+def test_plainindent_pages_split_under_height_cap() -> None:
+    # 120 px cap: (120 - 2 * 4) // 10 = 11 rows per page, so 25 lines take 11 + 11 + 3.
+    pages = render_plainindent(['x = 1'] * 25, 1, _indent_config())
+    assert [(p.line_start, p.line_end) for p in pages] == [(0, 11), (11, 22), (22, 25)]
+
+
+def test_plainindent_page_width_fits_its_own_rows() -> None:
+    # Page 1: 11 rows of 10 chars ('     1│0│a') = 50 + 8 px -> 80 wide, 8 + 110 -> 120 tall.
+    # Page 2: 2 rows of 39 chars = 195 + 8 px -> 240 wide, 8 + 20 -> 40 tall.
+    pages = render_plainindent(['a'] * 11 + ['b' * 30] * 2, 1, _indent_config())
+    assert [(p.width_px, p.height_px) for p in pages] == [(80, 120), (240, 40)]
+
+
+def test_plainindent_requires_height_cap() -> None:
+    with pytest.raises(ValidationError, match='needs max_height_px'):
+        _config(layout='plainindent')
+
+
+def test_plainindent_rejects_page_over_cell_cap() -> None:
+    with pytest.raises(ValueError, match='cells, over 2'):
+        render_plainindent(['a'] * 11, 1, _indent_config(max_cells=2))

@@ -1,37 +1,37 @@
+from pathlib import Path
+
 import pytest
 
-from vtc.render.config import RenderConfig
-from vtc.render.layouts.plain import render_plain
+from vtc.render.config import load_render_config
+from vtc.render.layouts.plain import render_plainindent
 from vtc.render.tokens import image_cost
 
-# Needs the Glimmer processor files: downloaded from HF Hub on first use.
+# Needs the Inkling processor files: downloaded from HF Hub on first use.
 pytestmark = pytest.mark.network
 
+TARGET = Path(__file__).parents[2] / 'configs/render/plainindent-dejavu-12px-ls125-c40-v0.yaml'
 
-def test_image_cost_is_cells_plus_two_markers() -> None:
-    # Expected: (W/28) * (H/28) cells, plus <|image_start|> and <|image_end|>.
-    sizes = [(28, 28), (224, 224), (896, 896), (1792, 1792), (560, 280)]
+
+def test_image_cost_is_patches_plus_segment_tokens() -> None:
+    # Expected: ceil(W/40) * ceil(H/40) patches, plus <|message_user|>, <|content_image|> and
+    # <|end_message|> around each image.
+    sizes = [(40, 40), (80, 40), (100, 50), (1800, 1800)]
     costs = {size: image_cost(*size).tokens for size in sizes}
-    assert costs == {
-        (28, 28): 3,
-        (224, 224): 66,
-        (896, 896): 1026,
-        (1792, 1792): 4098,
-        (560, 280): 202,
-    }
+    assert costs == {(40, 40): 4, (80, 40): 5, (100, 50): 9, (1800, 1800): 2028}
 
 
-def test_non_cell_canvas_is_resampled() -> None:
-    cost = image_cost(512, 512)
-    assert (cost.seen_width_px, cost.seen_height_px) == (532, 532)
+def test_partial_patches_are_padded() -> None:
+    cost = image_cost(100, 50)
+    assert (cost.seen_width_px, cost.seen_height_px) == (120, 80)
 
 
-def test_rendered_pages_reach_model_unresized() -> None:
-    config = RenderConfig(
-        id='test', layout='plain', font='JetBrainsMono-Regular.ttf', font_size_px=9
-    )
-    pages = render_plain('\n'.join(f'line {i}: ' + 'y' * (i % 70) for i in range(400)), config)
-    resized = [
+def test_target_pages_reach_model_unpadded() -> None:
+    config = load_render_config(TARGET)
+    lines = [
+        ' ' * (4 * (i % 5)) + f'value_{i} = compute({i})' + 'x' * (i % 90) for i in range(300)
+    ]
+    pages = render_plainindent(lines, 1, config)
+    padded = [
         (p.width_px, p.height_px)
         for p in pages
         if (
@@ -40,4 +40,4 @@ def test_rendered_pages_reach_model_unresized() -> None:
         )
         != (p.width_px, p.height_px)
     ]
-    assert resized == []
+    assert padded == []
