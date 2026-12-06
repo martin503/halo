@@ -6,14 +6,15 @@
 
 # Project Context
 
-- **Purpose:** `vtc` (visual-text compression) measures how well Muse Glimmer 30B (`meta-models/Muse-Glimmer-30B`) solves agentic coding tasks when parts of its context are rendered as images. It also builds the data to post-train Glimmer with Halo so it keeps its text-mode performance under rendering. This is our entry in the White Circle Halo Competition (track `ft-meta`).
+- **Purpose:** `vtc` (visual-text compression) measures how well Inkling-2-Mini (`thinkingmachines/Inkling-2-Mini`) solves agentic coding tasks when parts of its context are rendered as images. It also builds the data to post-train Inkling-2-Mini with Halo so it keeps its text-mode performance under rendering. This is our entry in the White Circle Halo Competition (track `ft-inkling`; we switched from Muse Glimmer 30B and `ft-meta` on 2026-12-06, see `PLAN.md`).
 - **Plan and decisions:** `PLAN.md` in this directory is the source of truth for goals, phases and the decision log. Read it before starting work, and add to the decision log when a decision is made.
 - **Entry points:** the `vtc` CLI (`uv run vtc <command>`): `probe`, `run`, `grade`, `build-sft`, `train`, `report`.
 - **Where this lives:** `packages/vtc/` inside our fork of `whitecircle/halo` (`competition` branch). The rest of the repo is Halo.
 
 # Working Inside the Halo Repo
 
-- This file governs `packages/vtc/`. The repo-root `CLAUDE.md` and `AGENTS.md` are Halo's and govern `halo/` and the competition rules. Read `AGENTS.md` once per session.
+- **Sessions start in `packages/vtc/`.** The repo root is granted as an additional directory (for git and for reading Halo), without loading its instruction files. The repo-root `CLAUDE.md` (Halo's code rulebook) is excluded via `claudeMdExcludes`, and `AGENTS.md` (competition rules for agents) is not loaded either: they are about 68 KB of rules for `halo/`. Their Markdown-placement rule would also forbid the `.md` files this package uses.
+- **Before any change outside `packages/vtc/`** (Halo code, configs under `examples/`, anything in `competition/`) **or any submission-related work**, read the repo-root `AGENTS.md` and `CLAUDE.md` in full and follow them for that change.
 - Don't edit anything outside `packages/vtc/` unless the task is explicitly a Halo change. In particular, never edit Halo's root `pyproject.toml` or `uv.lock`. Halo changes must stay small and modular.
 - Halo runs only inside its Docker image; the host can't import `halo`. `vtc` never imports `halo`.
 - **Code that runs inside the Halo image** (the rendering path, if SFT rows or evals are built there) may depend only on what the image already ships: Python 3.12, Pillow (verify), transformers. Keep `vtc.render` dependency-light, and don't use Python 3.13+ features anywhere.
@@ -47,24 +48,27 @@ Ask before adding any dependency, runtime or dev. Once approved, use `uv add` / 
 
 ## Git
 
-Never commit, push, or run any git command that changes repository state. I handle git.
+Never commit, push, or run any git command that changes repository state. I handle git. Read-only commands (`git status`, `git diff`, `git log`, `git rev-parse`, `git show`) are fine.
 
 ## Money, Secrets and Results
 
 - **Commands that spend credits** (Meta, Baseten, Nebius, OpenRouter APIs; Modal or HF Jobs GPUs and sandboxes): never launch one without my explicit go-ahead. First state its scope (tasks × samples × levels), the hardware, and a rough cost estimate. Every such CLI command has `--dry-run` and an explicit `--max-tasks` cap.
 - Secrets come only from environment variables. Never write keys into configs, logs, test cassettes or experiment outputs. Nothing secret goes into the repo or its history (a competition rule).
 - **Never invent, estimate or round numbers in results.** Every reported number comes from a run record. If a number isn't backed by a record, say so.
-- Every run record holds the git SHA, provider, model or adapter, render config ID, rendering level, seed and task subset. Render configs are versioned; never edit one that already has results.
-- Token counts (text and visual) come from the Glimmer processor or the provider's reported usage, never from a formula.
+- Every run record holds the git SHA, a `git_dirty` flag, provider, model or adapter, render config ID, rendering level, seed and task subset. Render configs are versioned; never edit one that already has results.
+- **Reportable numbers** come only from `vtc` CLI runs (code in `src/`) whose record has `git_dirty: false`, at a commit I have pushed. Before a paid `vtc` run on a dirty tree, say so and ask whether to proceed (it then counts as exploratory).
+- Token counts (text and visual) come from the target model's processor or the provider's reported usage, never from a formula.
 
 # Repository Layout
 
 - `src/vtc/`: source code (modules are listed in `PLAN.md`)
 - `configs/`: render, provider and run configs (YAML, parsed into pydantic models)
-- `results/`: per-run summaries; `results/README.md` holds the results table
+- `results/`: committed per-run summaries; `results/README.md` holds the results table
+- `runs/`: raw run records (per-task JSON, trajectories) written **only by the `vtc` CLI**. Gitignored; published to HF Hub when needed.
+- `data/`: built datasets (e.g. SFT rows). Gitignored; published to HF Hub.
 - `tests/`: tests for `src/`
 - `tests/_mocks/`: test doubles
-- `experiments/YYMMDD_short_description/`: one directory per experiment (e.g. `experiments/261206_font_size_probe/`), holding its scripts, notebooks, tests and outputs. **`experiments/` is gitignored.**
+- `experiments/YYMMDD_short_description/`: one directory per experiment (e.g. `experiments/261206_font_size_probe/`), holding its scripts, notebooks, tests and outputs. **Only `experiments/*/README.md` is tracked**: every other file in `experiments/` is gitignored.
 
 Single src-layout package at `packages/vtc/`. If a second package becomes necessary, propose converting to a uv workspace rather than doing it silently.
 
@@ -131,7 +135,9 @@ Single src-layout package at `packages/vtc/`. If a second package becomes necess
 Experiment directories hold throwaway code. Everything outside them follows the full rules above.
 
 - A new experiment gets a new directory prefixed with today's date. Work only inside the current experiment; past experiments are a historical record — don't update them when `src/` changes.
-- `experiments/` is gitignored, so nothing in it is pushed. A finding that informs a decision goes into `PLAN.md`'s decision log with its numbers. Any number we will report must be reproduced from `src/` code.
+- **Experiments write only inside their own directory** (e.g. `experiments/<dir>/out/`), never into `runs/`, `results/` or `data/`.
+- **Experiment numbers are exploratory.** They decide what to build next and are never reported. A number we will report is re-run through the `vtc` CLI.
+- Every experiment has a `README.md`: the question, what was run (exact commands and parameters, the git SHA of `src/` it imported, whether the tree was dirty), the results with numbers, and the conclusion. It is the only tracked file in the experiment, and the scripts are lost once the machine is, so the README must hold enough to reconstruct the experiment. That means the render parameters, prompts and any non-obvious code logic (short snippets are fine). Update it before finishing work on the experiment. Decisions it informs also go into `PLAN.md`'s decision log.
 - Experiments may import from `src/`; `src/` never imports from `experiments/`.
 - Relaxed inside experiments: type hint coverage, docstrings, the 60-line guideline, the async rule (threads are fine for IO), and ruff/ty checks (`experiments/` is excluded in `pyproject.toml`).
 - Still applies: no recursion, fail loudly, logging for entry points, and the money and secrets rules.

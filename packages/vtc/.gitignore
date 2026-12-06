@@ -1,3 +1,35 @@
+# Experiments: only each experiment's README.md (its findings) is tracked.
+# The directory re-include is needed: git can't re-include a file whose parent directory is excluded.
+experiments/**
+!experiments/**/
+!experiments/*/README.md
+
+# Raw run records (per-task JSON, trajectories) and built datasets go to HF Hub, not git.
+# Committed summaries live in results/.
+runs/
+data/
+
+# Render cache (content-hash keyed pages)
+.render_cache/
+
+# Model artifacts
+checkpoints/
+*.safetensors
+*.bin
+*.pt
+*.gguf
+
+# Secrets: env files are ignored except the example
+.env
+.env.*
+!.env.example
+*.pem
+
+# Tool and service local state
+wandb/
+.modal/
+.ipynb_checkpoints/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

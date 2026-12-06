@@ -1,13 +1,28 @@
 [project]
-name = "wh-comp"
+name = "vtc"
 version = "0.1.0"
-description = "A Python project"
+description = "Visual-text compression for Muse Glimmer 30B agentic coding context"
 readme = "README.md"
-requires-python = "==3.12.*"
+requires-python = ">=3.12"
 authors = [
     { name = "Marcin", email = "m6rcin53@gmail.com" }
 ]
-dependencies = []
+dependencies = [
+    "huggingface-hub>=2.6.0",
+    "loguru>=0.8.0",
+    "openai>=3.65.0",
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "tinker>=0.42.0",
+    "torch>=2.15.0",
+    "torchvision>=0.29.2",
+    "tqdm>=4.70.1",
+    "transformers>=5.26.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
@@ -20,6 +35,7 @@ dev = [
 [tool.ruff]
 line-length = 99
 target-version = "py312"
+extend-exclude = ["experiments"]
 
 [tool.ruff.format]
 quote-style = "single"
@@ -34,9 +50,20 @@ select = [
 ]
 ignore = []
 
+[tool.ty.src]
+exclude = ["experiments"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
-addopts = "-v --tb=short"
+addopts = "-v --tb=short --import-mode=importlib -m 'not network and not gpu'"
+markers = [
+    "network: needs network access or a paid API (excluded by default)",
+    "gpu: needs a GPU (excluded by default)",
+]
 
+# vtc is its own uv root, independent of Halo's root pyproject (see PLAN.md, section 6).
+# This also stops uv from walking up into the Halo repo during project discovery.
+[tool.uv.workspace]
+members = []
