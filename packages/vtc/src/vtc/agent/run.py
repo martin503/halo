@@ -17,9 +17,9 @@ from minisweagent.agents.default import DefaultAgent
 from minisweagent.config import builtin_config_dir, get_config_from_spec
 from minisweagent.environments.extra.swerex_modal import SwerexModalEnvironment
 from minisweagent.models import get_model
-from minisweagent.run.benchmarks.swebench import get_sb_environment
+from minisweagent.run.benchmarks.swebench import get_sb_environment, get_swebench_docker_image_name
 from minisweagent.utils.serialize import recursive_merge
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tqdm import tqdm
 
 from vtc.agent.proxy import route_swerex_through_proxy
@@ -32,6 +32,12 @@ RUNS_DIR = PACKAGE_ROOT / 'runs'
 SANDBOX_USD_PER_CORE_SECOND = 0.00003942
 SANDBOX_USD_PER_GIB_SECOND = 0.00000667
 SWEREX_APP = 'swe-rex'  # the Modal app SWE-ReX 1.4.0 creates every sandbox in
+OFFLINE_ENVIRONMENT = 'vtc.agent.sandbox.OfflineModalEnvironment'
+TEXT_MODEL_CLASS = 'vtc.agent.model.InklingTinkerModel'
+
+# PLAN.md Phase 3: L0 is text mode; L1..L5 render more and more of the context.
+type Level = Literal['L0', 'L1', 'L2', 'L3', 'L4', 'L5']
+type ModelOption = str | int | float | bool
 
 
 class Prices(BaseModel):
@@ -51,6 +57,9 @@ class Sandbox(BaseModel):
     cpu: float = Field(gt=0)
     memory_mib: int = Field(gt=0)
     runtime_timeout_seconds: float = Field(gt=0)
+    # Block the sandbox's outbound network (vtc.agent.sandbox). Off in configs that ran before
+    # 2026-12-08, whose agents could and did fetch upstream releases containing the fix.
+    block_network: bool = False
 
 
 class RunConfig(BaseModel):
@@ -60,8 +69,12 @@ class RunConfig(BaseModel):
 
     id: str
     tasks: str  # path under the package root to a task-subset file
-    level: Literal['L0']  # rendering levels come with Phase 3
-    render_config: str | None = None
+    level: Level
+    render_config: str | None = None  # a render config id; required above L0
+    # The mini-swe-agent model class (an importable dotted path) and extra settings passed to it,
+    # e.g. a rendering level's parameters.
+    model_class: str = TEXT_MODEL_CLASS
+    model_options: dict[str, ModelOption] = Field(default_factory=dict)
     model: str
     effort: ReasoningEffort
     max_tokens: int = Field(gt=0)
@@ -72,6 +85,12 @@ class RunConfig(BaseModel):
     workers: int = Field(gt=0)
     sandbox: Sandbox
     prices: Prices
+
+    @model_validator(mode='after')
+    def _rendering_needs_render_config(self) -> 'RunConfig':
+        if self.level != 'L0' and self.render_config is None:
+            raise ValueError(f'level {self.level} needs a render_config')
+        return self
 
 
 class TaskSubset(BaseModel):
@@ -95,13 +114,21 @@ def load_yaml_model[M: BaseModel](cls: type[M], path: Path) -> M:
 
 
 def run(
-    config_path: Path, seed: int, max_tasks: int, dry_run: bool, allow_dirty: bool
+    config_path: Path,
+    seed: int,
+    max_tasks: int,
+    dry_run: bool,
+    allow_dirty: bool,
+    runs_dir: Path = RUNS_DIR,
 ) -> list[TaskRecord]:
-    """Run the agent on the config's tasks under one seed; resumable (skips finished tasks)."""
+    """Run the agent on the config's tasks under one seed; resumable (skips finished tasks).
+
+    ``runs_dir`` is where the run's folder goes (experiments keep theirs in their own folder).
+    """
     config = load_yaml_model(RunConfig, config_path)
     subset = load_yaml_model(TaskSubset, PACKAGE_ROOT / config.tasks)
     run_id = f'{config.id}-s{seed}'
-    run_dir = RUNS_DIR / run_id
+    run_dir = runs_dir / run_id
     done = finished_instances(run_dir)
     todo = [i for i in subset.instance_ids if i not in done][:max_tasks]
     sandbox_cap = len(todo) * sandbox_usd(config.sandbox, config.sandbox.runtime_timeout_seconds)
@@ -187,7 +214,7 @@ def run_instance(
     tags = {'vtc_run': common['run_id'], 'vtc_instance': instance_id}
     try:
         model = get_model(config=mini_config['model'])
-        env = get_sb_environment(instance_config(mini_config, tags), instance)
+        env = get_sb_environment(instance_config(mini_config, tags, instance), instance)
         assert isinstance(env, SwerexModalEnvironment), f'expected a Modal sandbox: {env}'
         agent = DefaultAgent(model, env, **mini_config['agent'])
         agent.run(instance['problem_statement'])
@@ -220,10 +247,13 @@ def run_instance(
     return record
 
 
-def instance_config(mini_config: dict, tags: dict[str, str]) -> dict:
+def instance_config(mini_config: dict, tags: dict[str, str], instance: dict) -> dict:
     """The run's mini-swe-agent config with the instance's tags on its Modal sandbox."""
     config = copy.deepcopy(mini_config)
     config['environment']['modal_sandbox_kwargs']['tags'] = tags
+    # get_sb_environment fills in the task image only for environment classes it knows by name.
+    if config['environment'].get('environment_class') == OFFLINE_ENVIRONMENT:
+        config['environment']['image'] = get_swebench_docker_image_name(instance)
     return config
 
 
@@ -269,22 +299,28 @@ def finished_instances(run_dir: Path) -> set[str]:
 def build_mini_config(config: RunConfig, seed: int) -> dict[str, Any]:
     """mini-swe-agent's swebench.yaml + swebench_modal.yaml, with our model, limits and sandbox."""
     benchmarks = builtin_config_dir / 'benchmarks'
+    environment: dict[str, Any] = {
+        'runtime_timeout': config.sandbox.runtime_timeout_seconds,
+        'deployment_timeout': config.sandbox.runtime_timeout_seconds,
+        'modal_sandbox_kwargs': {
+            'cpu': config.sandbox.cpu,
+            'memory': config.sandbox.memory_mib,
+        },
+    }
+    if config.sandbox.block_network:
+        environment['environment_class'] = OFFLINE_ENVIRONMENT
     ours = {
         'agent': {
             'step_limit': config.step_limit,
             'cost_limit': 0,
             'wall_time_limit_seconds': config.wall_time_limit_seconds,
         },
-        'environment': {
-            'runtime_timeout': config.sandbox.runtime_timeout_seconds,
-            'deployment_timeout': config.sandbox.runtime_timeout_seconds,
-            'modal_sandbox_kwargs': {
-                'cpu': config.sandbox.cpu,
-                'memory': config.sandbox.memory_mib,
-            },
-        },
+        'environment': environment,
         'model': {
-            'model_class': 'vtc.agent.model.InklingTinkerModel',
+            **config.model_options,
+            'model_class': config.model_class,
+            'level': config.level,
+            'render_config': config.render_config,
             'model_name': config.model,
             'effort': config.effort,
             'max_tokens': config.max_tokens,
@@ -347,10 +383,17 @@ def log_summary(records: list[TaskRecord], config: RunConfig) -> None:
         statuses[r.exit_status] = statuses.get(r.exit_status, 0) + 1
     failed = sum(1 for r in records if r.error is not None)
     sandbox = sum(sandbox_usd(config.sandbox, r.wall_seconds) for r in records)
+    prompt = sum(r.prompt_tokens for r in records)
+    texts = [r.text_prompt_tokens for r in records]
+    text_mode = (
+        f'{sum(t for t in texts if t is not None):,} in text mode, '
+        f'{sum(r.image_tokens or 0 for r in records):,} image'
+        if None not in texts
+        else 'text mode not recorded'
+    )
     logger.info(
         f'done {len(records) - failed}, failed {failed}; exit statuses {statuses}; tokens: '
-        f'prompt {sum(r.prompt_tokens for r in records):,} '
-        f'(cached {sum(r.cache_hit_tokens for r in records):,}), '
+        f'prompt {prompt:,} ({text_mode}; cached {sum(r.cache_hit_tokens for r in records):,}), '
         f'completion {sum(r.completion_tokens for r in records):,}; estimated cost: tokens '
         f'${token_usd(records, config.prices):.2f} ({config.prices.source}), '
         f'sandboxes ${sandbox:.2f} (wall time; not from a bill)'

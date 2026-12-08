@@ -80,13 +80,21 @@ class Outcome:
 
 
 def grade(
-    config_path: Path, seed: int, max_tasks: int, dry_run: bool, allow_dirty: bool
+    config_path: Path,
+    seed: int,
+    max_tasks: int,
+    dry_run: bool,
+    allow_dirty: bool,
+    runs_dir: Path = RUNS_DIR,
 ) -> list[GradeRecord]:
-    """Grade a run's finished instances with SWE-bench's grading on Modal; resumable."""
+    """Grade a run's finished instances with SWE-bench's grading on Modal; resumable.
+
+    ``runs_dir`` is where the run's folder lives (experiments keep theirs in their own folder).
+    """
     config = load_yaml_model(RunConfig, config_path)
     subset = load_yaml_model(TaskSubset, PACKAGE_ROOT / config.tasks)
     run_id = f'{config.id}-s{seed}'
-    run_dir = RUNS_DIR / run_id
+    run_dir = runs_dir / run_id
     tasks = read_records(TaskRecord, run_dir / 'records')
     grades = read_records(GradeRecord, run_dir / 'grades')
     todo = pending(subset.instance_ids, tasks, grades, max_tasks)

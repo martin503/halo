@@ -46,20 +46,27 @@ def count_text_tokens(text: str) -> int:
 
 
 def count_prompt_tokens(
-    messages: Sequence[TemplateMessage], images: Sequence[bytes], effort: ReasoningEffort
+    messages: Sequence[TemplateMessage],
+    images: Sequence[bytes],
+    effort: ReasoningEffort,
+    tools: Sequence[dict] | None = None,
 ) -> int:
     """Prompt tokens for a chat, counted by the Inkling processor."""
     processor = load_processor()
     encoded = processor(
-        text=[render_chat(messages, effort)],
+        text=[render_chat(messages, effort, tools)],
         images=[Image.open(io.BytesIO(png)).convert('RGB') for png in images] or None,
         return_tensors='np',
     )
     return int(encoded['input_ids'].shape[1])
 
 
-def render_chat(messages: Sequence[TemplateMessage], effort: ReasoningEffort) -> str:
-    """The prompt string Inkling's chat template produces.
+def render_chat(
+    messages: Sequence[TemplateMessage],
+    effort: ReasoningEffort,
+    tools: Sequence[dict] | None = None,
+) -> str:
+    """The prompt string Inkling's chat template produces, with the tools declared if given.
 
     The template has no generation prompt: the model writes its own message header.
     """
@@ -71,6 +78,7 @@ def render_chat(messages: Sequence[TemplateMessage], effort: ReasoningEffort) ->
     prompts, _ = render_jinja_template(
         conversations=[list(messages)],
         chat_template=chat_template,
+        tools=list(tools) if tools else None,
         reasoning_effort=effort,
         **processor.tokenizer.special_tokens_map,
     )

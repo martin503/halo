@@ -14,10 +14,14 @@ from minisweagent.models.utils.actions_toolcall import (
     parse_toolcall_actions,
 )
 from pydantic import BaseModel, ConfigDict
-from transformers.utils.chat_template_utils import render_jinja_template
 
-from vtc.providers.tinker import FREE_MODEL, PAID_MODEL, _use_ca_bundle_if_set
-from vtc.render.tokens import ReasoningEffort, load_processor
+from vtc.providers.tinker import (
+    FREE_MODEL,
+    PAID_MODEL,
+    _use_ca_bundle_if_set,
+    template_model_input,
+)
+from vtc.render.tokens import ReasoningEffort, load_processor, render_chat
 
 # Prompt plus reply, per Tinker variant. The free server also refuses prompts over 65,530 tokens
 # (its error message), which the request-error path below turns into an overflow.
@@ -33,6 +37,13 @@ SEEDS_PER_RUN_SEED = 1_000_000  # call k of an instance under run seed s samples
 
 # mini-swe-agent's messages are plain dicts it builds and reads itself.
 type MiniMessage = dict[str, Any]
+# What `prepare` hands to the prompt builder: chat-template messages, the PNG of each image
+# part in prompt order, and facts about the rendering to store with the call's usage.
+type Prepared = tuple[list[MiniMessage], list[bytes], dict[str, int]]
+
+# Prompt building runs the Inkling processor from mini-swe-agent's worker threads; HF fast
+# tokenizers can raise "Already borrowed" when several threads encode with them at once.
+_processor_lock = threading.Lock()
 
 
 class InklingModelConfig(BaseModel):
@@ -68,29 +79,42 @@ class InklingTinkerModel:
 
     def query(self, messages: list[MiniMessage], **kwargs: Any) -> MiniMessage:
         config = self.config
-        prompt = render(
-            [to_template(m, config.keep_past_thinking) for m in messages], config.effort
-        )
-        tokenizer = load_processor().tokenizer
-        ids = tokenizer.encode(prompt, add_special_tokens=False)
+        text_messages = [to_template(m, config.keep_past_thinking) for m in messages]
+        with _processor_lock:  # prepare may count tokens with the processor too
+            template_messages, pngs, render_info = self.prepare(text_messages)
+            model_input = template_model_input(
+                template_messages, pngs, config.effort, tools=[BASH_TOOL]
+            )
+            text_prompt_tokens = (
+                model_input.length if not pngs else _text_tokens(text_messages, config.effort)
+            )
+        prompt_tokens = model_input.length
         context = CONTEXT_TOKENS[config.model_name]
-        if len(ids) >= context:
-            raise _overflow(len(ids), 'prompt alone fills the context')
+        if prompt_tokens >= context:
+            raise _overflow(prompt_tokens, 'prompt alone fills the context')
         seed = config.seed * SEEDS_PER_RUN_SEED + self._calls
         self._calls += 1
         started = time.monotonic()
         try:
             response = _sampler(config.model_name).sample(
-                ids, config.max_tokens, config.temperature, seed
+                model_input, config.max_tokens, config.temperature, seed
             )
         except tinker.RequestFailedError as exc:
             if 'exceeds the maximum allowed length' not in str(exc):
                 raise
-            raise _overflow(len(ids), f'Tinker refused the prompt: {exc}') from exc
+            raise _overflow(prompt_tokens, f'Tinker refused the prompt: {exc}') from exc
         sequence = response.sequences[0]
         tokens = list(sequence.tokens)
         usage = {
-            'prompt_tokens': len(ids),
+            'prompt_tokens': prompt_tokens,
+            'text_prompt_tokens': text_prompt_tokens,
+            'image_tokens': prompt_tokens
+            - sum(
+                len(c.tokens)
+                for c in model_input.chunks
+                if isinstance(c, tinker.types.EncodedTextChunk)
+            ),
+            **render_info,
             'cache_hit_tokens': response.prompt_cache_hit_tokens,
             'completion_tokens': len(tokens),
             'finish_reason': sequence.stop_reason,
@@ -99,9 +123,9 @@ class InklingTinkerModel:
             'cost': 0.0,  # mini-swe-agent's own cost limit is off; costs come from token counts
             'timestamp': time.time(),
         }
-        if is_context_cut(sequence.stop_reason, len(ids), len(tokens), context):
-            raise _overflow(len(ids), 'reply cut at the end of the context', usage)
-        raw = tokenizer.decode(tokens, skip_special_tokens=False)
+        if is_context_cut(sequence.stop_reason, prompt_tokens, len(tokens), context):
+            raise _overflow(prompt_tokens, 'reply cut at the end of the context', usage)
+        raw = load_processor().tokenizer.decode(tokens, skip_special_tokens=False)
         thinking, text, calls = parse_reply(raw)
         tool_calls = [_tool_call(self._calls, i, call) for i, call in enumerate(calls)]
         extra = {'raw': raw, **usage}
@@ -121,6 +145,11 @@ class InklingTinkerModel:
             'tool_calls': tool_calls,
             'extra': {'actions': actions, **extra},
         }
+
+    def prepare(self, text_messages: list[MiniMessage]) -> Prepared:
+        """The prompt's chat-template messages and images. Text mode (L0) sends the history as
+        it is; a rendering level overrides this to put images in place of text."""
+        return text_messages, [], {}
 
     def format_message(self, **kwargs: Any) -> MiniMessage:
         return dict(kwargs)
@@ -181,19 +210,10 @@ def to_template(message: MiniMessage, keep_thinking: bool) -> MiniMessage:
     return out
 
 
-def render(template_messages: list[MiniMessage], effort: ReasoningEffort) -> str:
-    """The prompt Inkling's chat template writes for the conversation, with the bash tool."""
-    processor = load_processor()
-    chat_template = processor.chat_template
-    assert isinstance(chat_template, str), 'Inkling processor has no single chat template'
-    prompts, _ = render_jinja_template(
-        conversations=[template_messages],
-        chat_template=chat_template,
-        tools=[BASH_TOOL],
-        reasoning_effort=effort,
-        **processor.tokenizer.special_tokens_map,
-    )
-    return prompts[0]
+def _text_tokens(text_messages: list[MiniMessage], effort: ReasoningEffort) -> int:
+    """Prompt tokens of the same history in text mode, with the bash tool."""
+    prompt = render_chat(text_messages, effort, [BASH_TOOL])
+    return len(load_processor().tokenizer.encode(prompt, add_special_tokens=False))
 
 
 def parse_reply(raw: str) -> tuple[str | None, str | None, list[dict[str, Any]]]:
@@ -272,10 +292,9 @@ class _Sampler:
         self._client = self._run(tinker.ServiceClient().create_sampling_client(base_model=model))
 
     def sample(
-        self, ids: list[int], max_tokens: int, temperature: float, seed: int
+        self, model_input: tinker.ModelInput, max_tokens: int, temperature: float, seed: int
     ) -> tinker.SampleResponse:
         params = tinker.SamplingParams(max_tokens=max_tokens, seed=seed, temperature=temperature)
-        model_input = tinker.ModelInput(chunks=[tinker.types.EncodedTextChunk(tokens=ids)])
         return self._run(
             self._client.sample(prompt=model_input, num_samples=1, sampling_params=params)
         )

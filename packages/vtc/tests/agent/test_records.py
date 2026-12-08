@@ -40,6 +40,9 @@ def test_usage_counts_replies_format_errors_and_a_context_cut_once_each() -> Non
         'cache_hit_tokens': 60_928,
         'completion_tokens': 22_120,
         'peak_prompt_tokens': 60_000,
+        'text_prompt_tokens': None,
+        'peak_text_prompt_tokens': None,
+        'image_tokens': None,
         'replies_at_token_cap': 1,
         'format_errors': 1,
         'sample_seconds': 41.75,
@@ -49,3 +52,21 @@ def test_usage_counts_replies_format_errors_and_a_context_cut_once_each() -> Non
 def test_overflow_before_sampling_is_not_a_call() -> None:
     messages = [{'role': 'exit', 'content': 'ContextOverflow', 'extra': {'prompt_tokens': 70_000}}]
     assert usage_fields(messages, max_tokens=16_384)['model_calls'] == 0
+
+
+def test_text_mode_and_image_tokens_sum_over_calls() -> None:
+    first = _call(1000, 0, 10, 1.0, 0) | {'text_prompt_tokens': 1000, 'image_tokens': 0}
+    second = _call(1500, 900, 10, 1.0, 1) | {'text_prompt_tokens': 2600, 'image_tokens': 400}
+    messages = [
+        {'role': 'assistant', 'content': '', 'extra': first},
+        {'role': 'assistant', 'content': '', 'extra': second},
+    ]
+    fields = usage_fields(messages, max_tokens=16_384)
+    # By hand: text 1000 + 2600 = 3600, peak 2600; images 0 + 400.
+    assert {
+        k: fields[k] for k in ('text_prompt_tokens', 'peak_text_prompt_tokens', 'image_tokens')
+    } == {
+        'text_prompt_tokens': 3600,
+        'peak_text_prompt_tokens': 2600,
+        'image_tokens': 400,
+    }

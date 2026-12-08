@@ -70,7 +70,18 @@ class TinkerProvider:
 def build_model_input(messages: Sequence[Message], effort: ReasoningEffort) -> tinker.ModelInput:
     """The rendered chat as Tinker chunks: text tokens, with an image chunk at each image slot."""
     template_messages, pngs = to_template(messages)
-    text = render_chat(template_messages, effort)
+    return template_model_input(template_messages, pngs, effort)
+
+
+def template_model_input(
+    template_messages: Sequence[TemplateMessage],
+    pngs: Sequence[bytes],
+    effort: ReasoningEffort,
+    tools: Sequence[dict] | None = None,
+) -> tinker.ModelInput:
+    """Chat-template messages (image parts as placeholders, `pngs` in prompt order) as Tinker
+    chunks. Asserts the length equals the Inkling processor's count of the same prompt."""
+    text = render_chat(template_messages, effort, tools)
     pieces = text.split(IMAGE_TOKEN)
     assert len(pieces) == len(pngs) + 1, f'{len(pieces) - 1} image slots for {len(pngs)} images'
     tokenizer = load_processor().tokenizer
@@ -86,7 +97,7 @@ def build_model_input(messages: Sequence[Message], effort: ReasoningEffort) -> t
                 tinker.types.ImageChunk(data=pngs[i], format='png', expected_tokens=patches)
             )
     model_input = tinker.ModelInput(chunks=chunks)
-    expected = count_prompt_tokens(template_messages, pngs, effort)
+    expected = count_prompt_tokens(template_messages, pngs, effort, tools)
     assert model_input.length == expected, (
         f'Tinker prompt has {model_input.length} tokens, the processor counts {expected}'
     )

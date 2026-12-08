@@ -29,6 +29,11 @@ class TaskRecord(BaseModel):
     cache_hit_tokens: int  # of prompt_tokens, billed as prefix-cache hits
     completion_tokens: int
     peak_prompt_tokens: int
+    # The same calls' prompts in text mode (L0), and the image patches in prompt_tokens. None in
+    # records written before 2026-12-07; at L0, text_prompt_tokens equals prompt_tokens.
+    text_prompt_tokens: int | None = None
+    peak_text_prompt_tokens: int | None = None
+    image_tokens: int | None = None
     replies_at_token_cap: int
     format_errors: int
     sample_seconds: float
@@ -49,6 +54,8 @@ class CallUsage(BaseModel):
     cache_hit_tokens: int
     completion_tokens: int
     sample_seconds: float
+    text_prompt_tokens: int | None = None  # absent in trajectories written before 2026-12-07
+    image_tokens: int | None = None
 
 
 def call_usages(messages: Sequence[dict[str, Any]]) -> list[CallUsage]:
@@ -62,7 +69,9 @@ def call_usages(messages: Sequence[dict[str, Any]]) -> list[CallUsage]:
     ]
 
 
-def usage_fields(messages: Sequence[dict[str, Any]], max_tokens: int) -> dict[str, int | float]:
+def usage_fields(
+    messages: Sequence[dict[str, Any]], max_tokens: int
+) -> dict[str, int | float | None]:
     """The token and count fields of a `TaskRecord`, from an instance's trajectory messages."""
     calls = call_usages(messages)
     format_errors = sum(
@@ -76,7 +85,20 @@ def usage_fields(messages: Sequence[dict[str, Any]], max_tokens: int) -> dict[st
         'cache_hit_tokens': sum(c.cache_hit_tokens for c in calls),
         'completion_tokens': sum(c.completion_tokens for c in calls),
         'peak_prompt_tokens': max((c.prompt_tokens for c in calls), default=0),
+        **_text_and_image_fields(calls),
         'replies_at_token_cap': sum(1 for c in calls if c.completion_tokens >= max_tokens),
         'format_errors': format_errors,
         'sample_seconds': round(sum(c.sample_seconds for c in calls), 2),
+    }
+
+
+def _text_and_image_fields(calls: Sequence[CallUsage]) -> dict[str, int | None]:
+    texts = [c.text_prompt_tokens for c in calls]
+    images = [c.image_tokens for c in calls]
+    if not calls or None in texts or None in images:
+        return {'text_prompt_tokens': None, 'peak_text_prompt_tokens': None, 'image_tokens': None}
+    return {
+        'text_prompt_tokens': sum(t for t in texts if t is not None),
+        'peak_text_prompt_tokens': max(t for t in texts if t is not None),
+        'image_tokens': sum(i for i in images if i is not None),
     }

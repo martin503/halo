@@ -65,7 +65,8 @@ exclude = ["experiments"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
-addopts = "-v --tb=short --import-mode=importlib -m 'not network and not gpu'"
+# --ignore=.env: pytest stats every entry of the rootdir, and the Claude Code sandbox denies .env.
+addopts = "-v --tb=short --import-mode=importlib -m 'not network and not gpu' --ignore=.env"
 markers = [
     "network: needs network access or a paid API (excluded by default)",
     "gpu: needs a GPU (excluded by default)",

@@ -16,3 +16,29 @@ Harness: mini-swe-agent 2.4.6 (bash only, native tool calls, step limit 250, 16,
 - Unresolved (16): 11 fail only FAIL_TO_PASS tests, 4 only PASS_TO_PASS, 1 both. No grading errors, no empty patches, every patch applied.
 - Tokens: prompt 349,562,160 (342,296,832 cached), completion 3,147,710; 7,352 model calls.
 - Per instance (median / max): 64 / 195 model calls, peak prompt 56,086.5 / 224,880 tokens, 377.85 / 1,590.1 s wall time. 44 of 100 peaked over 65,530 prompt tokens (the free variant's limit).
+
+## Spend ledger
+
+Billed amounts come from the providers' bills as reported by the user; anything else is marked as an estimate. Update after every paid run.
+
+**Tinker (paid variant): $30 budget** (about $10 at the start, plus $10 added 2026-12-07 and $10 added 2026-12-08). The free variant costs $0 and isn't listed.
+
+| Date | What | Billed | Estimate |
+|---|---|---|---|
+| 2026-12-06 | Free vs paid speed test (`experiments/261206_swebench_pilot/`) | not billed separately | $0.06 (third-party prices) |
+| 2026-12-06 | `baseline-l0-paid-s1` (100 instances) | $7.90 | $7.80 |
+| 2026-12-07 | `ladder-l3k3-pk10w60-reuse-small-s2` (Inkling-2-Small, 15 instances, `experiments/261207_render_ladder/`) | not yet on a bill | $0.92 (recorded tokens × listed prices) |
+| 2026-12-07 | `ladder-l1k0-pi10-reuse-small-s2` (Inkling-2-Small, 15 instances) | not yet on a bill | $1.00 (recorded tokens × listed prices) |
+| 2026-12-07 | `ladder-l1k0-pk10w60-reuse-small-s2` (Inkling-2-Small, 15 instances) | not yet on a bill | $1.53 (recorded tokens × listed prices) |
+| 2026-12-07 | `ladder-l3k1-pk10w60-reuse-small-s2` (Inkling-2-Small, 15 instances) | not yet on a bill | $0.81 (recorded tokens × listed prices) |
+| 2026-12-08 | `l3k3-stitch-bb-fill-reuse-small-s2` (Inkling-2-Small, 15 instances, `experiments/261207_graphic_markers/`) | not yet on a bill | $1.33 (recorded tokens × listed prices) |
+| 2026-12-08 | `offline-l3k3-pk10w60-reuse-small-s2` (Inkling-2-Small, 15 instances, network blocked, `experiments/261207_graphic_markers/`) | not yet on a bill | $1.29 (recorded tokens × listed prices) |
+| 2026-12-08 | Question probe, Inkling-2-Small, 79 requests (`experiments/261207_graphic_markers/qprobe.py --model small`) | not yet on a bill | $1.03 (recorded tokens × listed prices) |
+| 2026-12-08 | `offline-l3k3-whole12-reuse-small-s2` and `-s3` (Inkling-2-Small, 2 × 15 instances, `experiments/261207_graphic_markers/`) | not yet on a bill | $0.71 + $0.60 (recorded tokens × listed prices) |
+| 2026-12-08 | `offline-l3k3-whole12-reuse-small-rest20-s2` and `-s3` (Inkling-2-Small, 2 × 20 harder instances) | not yet on a bill | $2.52 + $2.27 (recorded tokens × listed prices) |
+| | **Spent** | **$7.90 billed**, plus $14.07 in estimates | |
+| | **Left** | about $8.03 (estimate) | |
+
+**Modal (sandboxes and GPUs, $200 credit):** billed for `baseline-l0-paid-s1`: agent sandboxes $2.80, grading $0.36. Phase 1.5 GPU runs and the Phase 2 pilot's sandboxes were not taken from a bill. `experiments/261207_render_ladder/` (2026-12-07, 14 agent runs on easy15; four on Tinker paid, see the table above): agent sandboxes $5.26 in total (L0 $0.19, L1 k3 $0.22, L1 k0 $0.38, plainindent 10 px $0.19, half-packed $0.22, full packed k3 $0.20, L3 k3 $0.52, full packed k0 $0.79, half-packed k0 $0.65, plainindent 10 px k0 $0.49, Small L3 $0.25, Small plainindent k0 $0.36, Small full packed k0 $0.49, Small L3 k1 $0.31), grading $0.37 in total ($0.03 per run, $0.01 for full packed k0, $0.00 for half-packed k0); all estimates from wall time in the run logs, not from a bill.
+
+`experiments/261207_graphic_markers/` (2026-12-08): agent sandboxes $0.42, grading $0.03 for `l3k3-stitch-bb-fill-reuse-small-s2` (wall time, not from a bill); its readback probes ran on the free Tinker variant ($0) with no Modal. `offline-l0-free-s2` (network blocked): agent sandboxes $0.19, grading $0.03 (wall time, not from a bill). `offline-l3k3-pk10w60-reuse-small-s2`: agent sandboxes $0.32, grading $0.03 (wall time, not from a bill). `offline-l0-note-free-s2`: agent sandboxes $0.19, grading $0.03 (wall time, not from a bill). `offline-l3k3-whole12-reuse-small-s2`/`-s3`: agent sandboxes $0.30 + $0.26, grading $0.04 + $0.03 (wall time, not from a bill). `offline-l3k3-whole12-reuse-small-rest20-s2`/`-s3`: agent sandboxes $2.53 + $2.88, grading $0.05 + $0.04 (wall time, not from a bill).

@@ -46,6 +46,17 @@ def test_mini_config_uses_our_model_sandbox_and_limits() -> None:
     }
 
 
+def test_blocked_network_uses_the_offline_environment() -> None:
+    config = load_yaml_model(RunConfig, ROOT / 'configs/runs/baseline-l0-paid.yaml')
+    blocked = config.model_copy(
+        update={'sandbox': config.sandbox.model_copy(update={'block_network': True})}
+    )
+    environments = [
+        build_mini_config(c, seed=3)['environment']['environment_class'] for c in (config, blocked)
+    ]
+    assert environments == ['swerex_modal', 'vtc.agent.sandbox.OfflineModalEnvironment']
+
+
 def test_sandbox_cost_at_modal_sandbox_rates() -> None:
     # One hour of 1 core + 2 GiB: 3600 * (0.00003942 + 2 * 0.00000667) = 0.189936.
     sandbox = Sandbox(cpu=1.0, memory_mib=2048, runtime_timeout_seconds=3600)
@@ -54,13 +65,28 @@ def test_sandbox_cost_at_modal_sandbox_rates() -> None:
 
 def test_instance_config_tags_a_copy() -> None:
     shared = {'environment': {'modal_sandbox_kwargs': {'cpu': 1.0}}, 'agent': {}}
-    tagged = instance_config(shared, {'vtc_run': 'r', 'vtc_instance': 'i'})
+    tagged = instance_config(
+        shared, {'vtc_run': 'r', 'vtc_instance': 'i'}, {'instance_id': 'a__b-1'}
+    )
     assert {'shared': shared['environment'], 'tagged': tagged['environment']} == {
         'shared': {'modal_sandbox_kwargs': {'cpu': 1.0}},
         'tagged': {
             'modal_sandbox_kwargs': {'cpu': 1.0, 'tags': {'vtc_run': 'r', 'vtc_instance': 'i'}}
         },
     }
+
+
+def test_offline_instance_config_names_the_task_image() -> None:
+    shared = {
+        'environment': {
+            'environment_class': 'vtc.agent.sandbox.OfflineModalEnvironment',
+            'modal_sandbox_kwargs': {},
+        }
+    }
+    tagged = instance_config(shared, {}, {'instance_id': 'django__django-11119'})
+    assert tagged['environment']['image'] == (
+        'docker.io/swebench/sweb.eval.x86_64.django_1776_django-11119:latest'
+    )
 
 
 @pytest.mark.network
