@@ -107,6 +107,55 @@ def test_the_message_residual_matches_upstreams_attention():
         torch.testing.assert_close(patched, upstream, rtol=1e-6, atol=1e-6)
 
 
+def _message_read_inputs(dtype: torch.dtype = torch.float64):
+    config = loop_modeling.Inkling2LoopTextConfig(**TINY_INKLING2_LOOP_TEXT)
+    config._attn_implementation = "eager"
+    module = loop_modeling.Inkling2LoopMessageAttentionResidual(config).to(dtype)
+    generator = torch.Generator().manual_seed(3)
+    with torch.no_grad():
+        module.query.copy_(torch.randn(module.query.shape, generator=generator, dtype=dtype))
+    block_states = torch.randn(2, 5, 3, config.hidden_size, generator=generator, dtype=dtype, requires_grad=True)
+    partial = torch.randn(2, 5, config.hidden_size, generator=generator, dtype=dtype, requires_grad=True)
+    return module, block_states, partial
+
+
+def test_the_recomputed_message_read_takes_upstreams_gradients():
+    """The backward reruns the read: the block states, the partial state and the queries take upstream's eager
+    attention's gradients."""
+    module, block_states, partial = _message_read_inputs()
+    grad_out = torch.randn(
+        2, 5, 4, block_states.shape[-1], generator=torch.Generator().manual_seed(4), dtype=torch.float64
+    )
+    grads = {}
+    for name, forward in (
+        ("upstream", UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD),
+        ("patched", _message_attention_residual_forward),
+    ):
+        module.query.grad = None
+        out = forward(module, block_states, partial, END - START - 1)
+        grads[name] = (*torch.autograd.grad(out, (block_states, partial), grad_out, retain_graph=True),)
+        out.backward(grad_out)
+        grads[name] += (module.query.grad.clone(),)
+    for upstream, patched in zip(grads["upstream"], grads["patched"], strict=True):
+        torch.testing.assert_close(patched, upstream, rtol=1e-6, atol=1e-6)
+
+
+def test_the_message_read_keeps_only_its_inputs_for_the_backward():
+    """The model calls the read outside every layer's checkpoint, so anything it saved beyond its inputs (which the
+    model holds anyway) would live from the forward to the backward, once per later-pass layer call."""
+    module, block_states, partial = _message_read_inputs(torch.float32)
+    inputs = {t.untyped_storage().data_ptr() for t in (block_states, partial, module.query)}
+    saved = []
+
+    def pack(tensor):
+        saved.append(tensor.untyped_storage().data_ptr())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        _message_attention_residual_forward(module, block_states, partial, 0)
+    assert saved and set(saved) <= inputs, f"the read saved {len(set(saved) - inputs)} tensors besides its inputs"
+
+
 def _count_block_calls(model) -> dict[int, int]:
     calls = dict.fromkeys(range(DEPTH), 0)
     for index, layer in enumerate(model.model.layers):

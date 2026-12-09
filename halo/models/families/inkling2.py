@@ -77,17 +77,46 @@ def _message_gate_forward(self, hidden_states: torch.Tensor, message: torch.Tens
     return (1 - forget_gate) * hidden_states + message_gate * message
 
 
-def _message_attention_residual_forward(self, block_states, partial_block_states, loop_layer_idx):
-    """Inkling-2-Mini's messages: a looped layer's four queries (query, key, value, MLP) attend over the previous
-    pass's block states, as :func:`_block_attention_residual_forward`. Upstream hands them to the attention interface,
-    which under ``inkling2_relative_flex`` would run the toolkit kernel on a call that has no heads."""
+def _read_messages(norm, block_states, partial_block_states, queries):
+    """``[..., 4, hidden]``: the four queries attend over the stacked, normalized block states, in fp32."""
     stacked_states = torch.cat([block_states, partial_block_states.unsqueeze(-2)], dim=-2).float()
-    stacked_states = self.norm(stacked_states)
+    stacked_states = norm(stacked_states)
     hidden_size = stacked_states.shape[-1]
-    queries = self.query[loop_layer_idx].float()
+    queries = queries.float()
     # [..., blocks, 4], normalized over the blocks -> [..., 4, hidden]
     weights = (stacked_states @ queries.T * hidden_size**-0.5).softmax(dim=-2)
     return weights.transpose(-1, -2) @ stacked_states
+
+
+class _RecomputedMessageRead(torch.autograd.Function):
+    """:func:`_read_messages` keeping only its inputs for the backward, which reruns it. The model reads each looped
+    layer's messages outside that layer's gradient checkpoint, where autograd would hold the read's fp32 stacked
+    states, before and after the norm, from every later-pass call until the backward."""
+
+    @staticmethod
+    def forward(ctx, norm, block_states, partial_block_states, queries):
+        ctx.norm = norm
+        ctx.save_for_backward(block_states, partial_block_states, queries)
+        return _read_messages(norm, block_states, partial_block_states, queries)
+
+    @staticmethod
+    def backward(ctx, grad_messages):
+        inputs = tuple(
+            saved.detach().requires_grad_(needed)
+            for saved, needed in zip(ctx.saved_tensors, ctx.needs_input_grad[1:], strict=True)
+        )
+        with torch.enable_grad():
+            messages = _read_messages(ctx.norm, *inputs)
+        grads = iter(torch.autograd.grad(messages, [t for t in inputs if t.requires_grad], grad_messages))
+        return None, *(next(grads) if t.requires_grad else None for t in inputs)
+
+
+def _message_attention_residual_forward(self, block_states, partial_block_states, loop_layer_idx):
+    """Inkling-2-Mini's messages: a looped layer's four queries (query, key, value, MLP) attend over the previous
+    pass's block states, as :func:`_block_attention_residual_forward`, recomputed in the backward
+    (:class:`_RecomputedMessageRead`). Upstream hands them to the attention interface, which under
+    ``inkling2_relative_flex`` would run the toolkit kernel on a call that has no heads."""
+    return _RecomputedMessageRead.apply(self.norm, block_states, partial_block_states, self.query[loop_layer_idx])
 
 
 def _relative_distance_forward(upstream):
