@@ -1,10 +1,11 @@
 """The ``inkling2_relative_flex`` attention: Inkling 2's attention layers on compiled FlexAttention, the relative
 logits read per score at their compact ``[batch, heads, q_len, rel_extent]`` size, the sinks applied from the softmax
 normalizer, and causality, the sliding window, padding and packed documents in one block mask per row and forward. A
-KV-cache decode step runs the eager attention."""
+row whose logits one call cannot address runs as query spans. A KV-cache decode step runs the eager attention."""
 
 from __future__ import annotations
 
+import itertools
 import logging
 from typing import NamedTuple
 
@@ -37,6 +38,9 @@ _KERNEL_OPTIONS = {"BLOCK_M1": 32, "BLOCK_N1": 64, "BLOCK_M2": 64, "BLOCK_N2": 3
 
 # FlexAttention's block-sparsity tile.
 _TILE = 128
+# FlexAttention's Triton template loads a captured tensor at a 32-bit element offset, so one call reads the relative
+# logits of as many queries as stay within it; a longer row runs as spans of queries, each attending over the whole row.
+_MAX_LOAD_OFFSET = 2**31 - 1
 # Dynamo specializes an axis of size 1, so every call is one row of more than one tile: a batch runs row by row, and a
 # shorter row is padded to this length.
 _MIN_ROW_LENGTH = _TILE + 1
@@ -47,6 +51,16 @@ _MIN_ROW_LENGTH = _TILE + 1
 _compiled_flex = torch.compile(flex_attention, dynamic=True)
 # Compiled, the mask function fuses into the block reduction, so no dense ``[q_len, kv_len]`` mask is built.
 _compiled_block_mask = torch.compile(create_block_mask, dynamic=True)
+
+
+class _Span(NamedTuple):
+    """One call's queries ``[start, end)`` of a row, their block mask over the row, and the offset the mask and score
+    functions add to a query index: None on a call holding the whole row."""
+
+    start: int
+    end: int
+    block_mask: BlockMask
+    offset: torch.Tensor | None
 
 
 class _WarmupCall(NamedTuple):
@@ -82,16 +96,44 @@ def _row_block_mask(first: torch.Tensor, valid: torch.Tensor) -> BlockMask:
         return _compiled_block_mask(mask_mod, B=1, H=None, Q_LEN=length, KV_LEN=length, device=first.device)
 
 
+def _span_block_mask(first: torch.Tensor, valid: torch.Tensor, start: int, end: int) -> tuple[BlockMask, torch.Tensor]:
+    """The block mask of the queries ``[start, end)`` over the whole row, and the query offset its mask function adds
+    as a tensor, so every span's call reuses one compiled graph."""
+    offset = torch.tensor(start, dtype=first.dtype, device=first.device)
+    span_first = first[start:end].clone()
+
+    def mask_mod(b, h, q_idx, kv_idx):
+        return (kv_idx <= q_idx + offset) & (kv_idx >= span_first[q_idx]) & (valid[kv_idx] > 0)
+
+    with torch.no_grad(), torch.autocast(first.device.type, enabled=False):
+        block_mask = _compiled_block_mask(
+            mask_mod, B=1, H=None, Q_LEN=end - start, KV_LEN=first.shape[0], device=first.device
+        )
+    return block_mask, offset
+
+
+def _row_spans(row_first: torch.Tensor, row_valid: torch.Tensor, spans: tuple[tuple[int, int], ...]) -> list[_Span]:
+    if len(spans) == 1:
+        return [_Span(*spans[0], _row_block_mask(row_first, row_valid), None)]
+    return [_Span(start, end, *_span_block_mask(row_first, row_valid, start, end)) for start, end in spans]
+
+
 def _row_block_masks(
-    position_ids: torch.Tensor, padding_mask: torch.Tensor | None, window: int | None, batch: int, length: int
-) -> list[BlockMask]:
-    """One mask per batch row, each over ``max(length, _MIN_ROW_LENGTH)`` tokens: a padding token past ``length``
-    reaches itself alone. ``position_ids`` is ``[batch, seq]`` or one ``[1, seq]`` row every batch row shares."""
+    position_ids: torch.Tensor,
+    padding_mask: torch.Tensor | None,
+    window: int | None,
+    batch: int,
+    length: int,
+    spans: tuple[tuple[int, int], ...],
+) -> list[list[_Span]]:
+    """Each batch row's calls (:func:`_query_spans`), their masks over ``max(length, _MIN_ROW_LENGTH)`` tokens: a
+    padding token past ``length`` reaches itself alone. ``position_ids`` is ``[batch, seq]`` or one ``[1, seq]`` row
+    every batch row shares."""
     cache = getattr(position_ids, _BLOCK_MASKS_ATTR, None)
     if cache is None:
         cache = {}
         setattr(position_ids, _BLOCK_MASKS_ATTR, cache)
-    key = (window, batch, length)
+    key = (window, batch, length, spans)
     entry = cache.get(key)
     if entry is not None and entry[0] is padding_mask:
         return entry[1]
@@ -107,20 +149,49 @@ def _row_block_masks(
         valid = torch.nn.functional.pad(valid, (0, _MIN_ROW_LENGTH - length), value=1)
     # Each row's bounds as tensors of their own: the compiled graph guards on the batch size of a view's base.
     block_masks = [
-        _row_block_mask(row_first.clone(), row_valid.clone())
+        _row_spans(row_first.clone(), row_valid.clone(), spans)
         for row_first, row_valid in zip(first, valid, strict=True)
     ]
     cache[key] = (padding_mask, block_masks)
     return block_masks
 
 
-def _relative_score_mod(position_bias: torch.Tensor):
+def _queries_per_call(position_bias: torch.Tensor) -> int:
+    """How many queries' relative logits one call reads within the 32-bit load offset, in ``position_bias``'s layout:
+    the relative-logits patch emits a transposed ``[batch, q_len, heads, rel_extent]``, whose heads sit inside each
+    query's row."""
+    _, heads, _, extent = position_bias.shape
+    _, head_stride, query_stride, extent_stride = position_bias.stride()
+    return (_MAX_LOAD_OFFSET - (heads - 1) * head_stride - (extent - 1) * extent_stride) // query_stride + 1
+
+
+def _query_spans(length: int, max_queries: int) -> tuple[tuple[int, int], ...]:
+    """``[start, end)`` query spans covering a row: the whole row where one call holds it, else balanced spans of
+    whole tiles, the last also taking the row's partial tile, each at most ``max_queries``. Every span holds more than
+    one tile, as every call's row does (``_MIN_ROW_LENGTH``); raises where ``max_queries`` leaves no such split."""
+    if length <= max_queries:
+        return ((0, length),)
+    tiles, remainder = divmod(length, _TILE)
+    cap = (max_queries - remainder) // _TILE
+    # Balanced spans hold more than cap / 2 tiles, so a cap of four keeps each past one tile.
+    if cap < 4:
+        raise ValueError(
+            f"{INKLING2_RELATIVE_FLEX} cannot address the relative logits of a {length}-token row within "
+            f"FlexAttention's 32-bit load offset: their layout leaves room for {max_queries} queries per call. The "
+            f"relative-logits patch emits them as a transposed [batch, q_len, heads, rel_extent]."
+        )
+    count = -(-tiles // cap)
+    bounds = [_TILE * (index * tiles // count) for index in range(count)] + [length]
+    return tuple(zip(bounds[:-1], bounds[1:], strict=True))
+
+
+def _relative_score_mod(position_bias: torch.Tensor, offset: torch.Tensor | None = None):
     """Adds the ``[1, heads, q_len, rel_extent]`` logits' entry at each score's distance, none at or past
-    ``rel_extent``."""
+    ``rel_extent``. A span's call reads its own queries' logits, at query indices ``offset`` past the row's."""
     extent = position_bias.shape[-1]
 
     def score_mod(score, b, h, q_idx, kv_idx):
-        distance = q_idx - kv_idx
+        distance = (q_idx if offset is None else q_idx + offset) - kv_idx
         relative = position_bias[b, h, q_idx, torch.clamp(distance, 0, extent - 1)]
         return torch.where(distance < extent, score + relative, score)
 
@@ -193,7 +264,26 @@ def inkling2_relative_flex_attention(
         position_ids = torch.arange(length, device=query.device).unsqueeze(0)
     if attention_mask is not None and attention_mask.dim() != 2:
         raise ValueError(f"{INKLING2_RELATIVE_FLEX} takes a 2D padding mask, got shape {tuple(attention_mask.shape)}.")
-    block_masks = _row_block_masks(position_ids, attention_mask, sliding_window, batch, length)
+    return _flex_attention(
+        query, key, value, attention_mask, scaling, sliding_window, position_bias, sinks, position_ids
+    )
+
+
+def _flex_attention(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    scaling: float,
+    sliding_window: int | None,
+    position_bias: torch.Tensor,
+    sinks: torch.Tensor,
+    position_ids: torch.Tensor,
+    max_queries: int | None = None,
+) -> tuple[torch.Tensor, None]:
+    """The compiled path of :func:`inkling2_relative_flex_attention` over validated inputs; ``max_queries`` caps the
+    queries per call below what the logits' layout allows, which the warm-up takes to compile a span's graph."""
+    batch, _, length, _ = query.shape
     padding = max(_MIN_ROW_LENGTH - length, 0)
     if padding:
         query, key, value = (torch.nn.functional.pad(t, (0, 0, 0, padding)) for t in (query, key, value))
@@ -204,6 +294,10 @@ def inkling2_relative_flex_attention(
     else:
         # The compiled graph guards on strides, and the layers hand over transposed views and copies alike.
         query, key, value = query.contiguous(), key.contiguous(), value.contiguous()
+    if max_queries is None:
+        max_queries = _queries_per_call(position_bias)
+    spans = _query_spans(length + padding, max_queries)
+    block_masks = _row_block_masks(position_ids, attention_mask, sliding_window, batch, length, spans)
     records_grad = torch.is_grad_enabled() and any(t.requires_grad for t in (query, key, value, position_bias))
     if records_grad:
         # A frozen input joins as a detached leaf, so the graph never depends on which projections train.
@@ -212,20 +306,25 @@ def inkling2_relative_flex_attention(
         )
     outputs, normalizers = [], []
     with torch.set_grad_enabled(records_grad), torch.autocast(query.device.type, enabled=False):
-        for row, block_mask in enumerate(block_masks):
-            out, aux = _compiled_flex(
-                query[row : row + 1],
-                key[row : row + 1],
-                value[row : row + 1],
-                score_mod=_relative_score_mod(position_bias[row : row + 1]),
-                block_mask=block_mask,
-                scale=scaling,
-                enable_gqa=key.shape[1] != query.shape[1],
-                return_aux=AuxRequest(lse=True),
-                kernel_options=None if query.dtype == torch.float32 else _KERNEL_OPTIONS,
-            )
-            outputs.append(out)
-            normalizers.append(aux.lse)
+        for row, row_spans in enumerate(block_masks):
+            row_outputs, row_normalizers = [], []
+            for span in row_spans:
+                queries = slice(None) if span.offset is None else slice(span.start, span.end)
+                out, aux = _compiled_flex(
+                    query[row : row + 1, :, queries],
+                    key[row : row + 1],
+                    value[row : row + 1],
+                    score_mod=_relative_score_mod(position_bias[row : row + 1, :, queries], span.offset),
+                    block_mask=span.block_mask,
+                    scale=scaling,
+                    enable_gqa=key.shape[1] != query.shape[1],
+                    return_aux=AuxRequest(lse=True),
+                    kernel_options=None if query.dtype == torch.float32 else _KERNEL_OPTIONS,
+                )
+                row_outputs.append(out)
+                row_normalizers.append(aux.lse)
+            outputs.append(row_outputs[0] if len(row_outputs) == 1 else torch.cat(row_outputs, dim=2))
+            normalizers.append(row_normalizers[0] if len(row_normalizers) == 1 else torch.cat(row_normalizers, dim=2))
     out = torch.cat(outputs)[:, :, :length]
     lse = torch.cat(normalizers)[:, :, :length]
     # A query with no key in reach has lse -inf, so a zero share: it attends to the sink alone, as on the eager path.
@@ -272,23 +371,28 @@ def warm_inkling2_relative_flex_kernels(
     for call in sorted(calls, key=str):
         span = max(call.extent, _TILE)
         seq = 2 * span + 3  # past the relative extent (a sliding layer's window), off the tile edge; two documents
-        position_ids = torch.cat([torch.arange(span), torch.arange(seq - span)]).to(device).unsqueeze(0)
-        for records_grad in (True, False):
+        # A row as two spans of more than one tile each: a span's graph takes fewer queries than keys.
+        span_seq = max(seq, 8 * _TILE + 3)
+        tiles, remainder = divmod(span_seq, _TILE)
+        rows = ((seq, None), (span_seq, tiles // 2 * _TILE + remainder))
+        for records_grad, (length, max_queries) in itertools.product((True, False), rows):
+            position_ids = torch.cat([torch.arange(span), torch.arange(length - span)]).to(device).unsqueeze(0)
 
             def zeros(*shape, records_grad=records_grad) -> torch.Tensor:
                 return torch.zeros(shape, device=device, dtype=dtype, requires_grad=records_grad)
 
-            out, _ = inkling2_relative_flex_attention(
-                None,
-                zeros(1, call.heads, seq, call.head_dim),
-                zeros(1, call.kv_heads, seq, call.head_dim),
-                zeros(1, call.kv_heads, seq, call.head_dim),
+            out, _ = _flex_attention(
+                zeros(1, call.heads, length, call.head_dim),
+                zeros(1, call.kv_heads, length, call.head_dim),
+                zeros(1, call.kv_heads, length, call.head_dim),
                 None,
                 call.scaling,
+                None,
                 # Laid out as the relative-logits patch emits it: the compiled graph guards on the strides.
-                position_bias=zeros(1, seq, call.heads, call.extent).transpose(1, 2),
-                sinks=zeros(1, call.heads, seq, 1),
-                position_ids=position_ids,
+                zeros(1, length, call.heads, call.extent).transpose(1, 2),
+                zeros(1, call.heads, length, 1),
+                position_ids,
+                max_queries,
             )
             if records_grad:
                 out.sum().backward()

@@ -3,14 +3,17 @@
 batch whose rows outrun the sliding window and the relative extent and one of which is left-padded, at 48 and at 300
 tokens; a packed row of three documents scores each document as that document alone, in its logits and its gradients;
 the tiny Inkling-2-Mini, whose looped layers run three times, does both at 48 tokens;
-one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager; and
-at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than the bf16 eager attention's."""
+one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager;
+at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than the bf16 eager attention's; a row
+run as query spans scores as the row in one call; and a row whose relative logits pass FlexAttention's 32-bit load
+offset in one call runs forward and backward as spans."""
 
 import time
 
 import torch
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 
+from halo.models.attention import inkling2_relative_flex as kernel
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
     inkling2_relative_flex_attention,
@@ -229,6 +232,68 @@ def check_bf16_against_fp64() -> None:
     )
 
 
+def _span_inputs(length: int, heads: int, kv_heads: int, head_dim: int, extent: int, dtype: torch.dtype):
+    """Leaves of one call's inputs, the relative logits laid out as the relative-logits patch emits them."""
+    generator = torch.Generator(device=DEV).manual_seed(length)
+
+    def leaf(*shape):
+        return torch.randn(shape, device=DEV, dtype=dtype, generator=generator).requires_grad_()
+
+    return {
+        "query": leaf(1, heads, length, head_dim),
+        "key": leaf(1, kv_heads, length, head_dim),
+        "value": leaf(1, kv_heads, length, head_dim),
+        "bias": leaf(1, length, heads, extent),
+        "sinks": leaf(1, heads, length, 1),
+    }
+
+
+def _span_call(inputs: dict, window, position_ids, max_queries=None) -> torch.Tensor:
+    out, _ = kernel._flex_attention(
+        inputs["query"],
+        inputs["key"],
+        inputs["value"],
+        None,
+        inputs["query"].shape[-1] ** -0.5,
+        window,
+        inputs["bias"].transpose(1, 2),
+        inputs["sinks"],
+        position_ids,
+        max_queries,
+    )
+    return out
+
+
+def check_query_spans_match_one_call() -> None:
+    """A row of two documents, full and sliding, in one call and as four spans (at most 592 queries each: 15 tiles and
+    80 queries at four tiles per span beside the 80): the outputs and every input's gradient agree to fp32 rounding."""
+    length = 2_000
+    position_ids = torch.cat([torch.arange(1_200), torch.arange(length - 1_200)]).to(DEV).unsqueeze(0)
+    for window in (None, 128):
+        results = {}
+        for name, max_queries in (("one_call", None), ("spans", 592)):
+            inputs = _span_inputs(length, 8, 2, 64, 64, torch.float32)
+            out = _span_call(inputs, window, position_ids, max_queries)
+            out.backward(torch.randn(out.shape, device=DEV, generator=torch.Generator(device=DEV).manual_seed(7)))
+            results[name] = {"out": out.detach(), **{key: value.grad for key, value in inputs.items()}}
+        for key, expected in results["one_call"].items():
+            torch.testing.assert_close(results["spans"][key], expected, rtol=1e-5, atol=1e-5, msg=f"{key} at {window}")
+
+
+def check_a_row_past_the_load_offset_runs() -> None:
+    """Inkling-2-Mini's call geometry (24 heads, 8 KV heads, head_dim 128, relative extent 1024) at 88,064 tokens, whose
+    relative logits pass 2**31 elements: in one call FlexAttention's 32-bit load offset would wrap; as spans it runs
+    forward and backward to finite values."""
+    length = 88_064
+    inputs = _span_inputs(length, 24, 8, 128, 1024, torch.bfloat16)
+    assert kernel._queries_per_call(inputs["bias"].transpose(1, 2)) < length, (
+        "premise: one call cannot address the logits"
+    )
+    out = _span_call(inputs, None, torch.arange(length, device=DEV).unsqueeze(0))
+    out.float().square().mean().backward()
+    assert all(torch.isfinite(t).all() for t in (out, *(value.grad for value in inputs.values())))
+
+
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)
 def run(ctx) -> dict:
     apply_inkling2_patches()
@@ -243,6 +308,8 @@ def run(ctx) -> dict:
     )
     record_check(checks, "speed_and_memory", check_speed_and_memory)
     record_check(checks, "bf16_against_fp64", check_bf16_against_fp64)
+    record_check(checks, "query_spans_match_one_call", check_query_spans_match_one_call)
+    record_check(checks, "a_row_past_the_load_offset_runs", check_a_row_past_the_load_offset_runs)
     return {"checks": checks}
 
 

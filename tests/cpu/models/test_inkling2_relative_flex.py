@@ -137,6 +137,14 @@ _MASK_CASES = {
 }
 
 
+def _whole_row_masks(position_ids, padding_mask, window, batch, length) -> list:
+    """Each row's block mask for one call holding the whole row."""
+    whole = ((0, max(length, kernel._MIN_ROW_LENGTH)),)
+    return [
+        row[0].block_mask for row in kernel._row_block_masks(position_ids, padding_mask, window, batch, length, whole)
+    ]
+
+
 @pytest.mark.parametrize("case", list(_MASK_CASES))
 def test_the_block_mask_is_the_dense_mask_of_the_documents_window_and_padding(case):
     position_ids, padding_mask, window, batch = _MASK_CASES[case]
@@ -146,7 +154,7 @@ def test_the_block_mask_is_the_dense_mask_of_the_documents_window_and_padding(ca
         return reference[b, q_idx, kv_idx]
 
     expected = create_block_mask(reference_mod, B=batch, H=None, Q_LEN=_MASK_LENGTH, KV_LEN=_MASK_LENGTH, device="cpu")
-    block_masks = kernel._row_block_masks(position_ids, padding_mask, window, batch, _MASK_LENGTH)
+    block_masks = _whole_row_masks(position_ids, padding_mask, window, batch, _MASK_LENGTH)
     assert len(block_masks) == batch
     for row, block_mask in enumerate(block_masks):
         per_score = create_mask(block_mask.mask_mod, 1, 1, _MASK_LENGTH, _MASK_LENGTH, device="cpu")
@@ -159,7 +167,7 @@ def test_the_block_mask_is_the_dense_mask_of_the_documents_window_and_padding(ca
 
 def test_a_row_shorter_than_two_tiles_pads_with_tokens_that_reach_themselves_alone():
     length, padded = 40, kernel._MIN_ROW_LENGTH
-    (block_mask,) = kernel._row_block_masks(_packed_positions((25, 15)), None, 10, 1, length)
+    (block_mask,) = _whole_row_masks(_packed_positions((25, 15)), None, 10, 1, length)
     per_score = create_mask(block_mask.mask_mod, 1, 1, padded, padded, device="cpu")[0, 0]
     reference = _dense_reference(_packed_positions((25, 15)), None, 10, 1, length)[0]
     assert torch.equal(per_score[:length, :length], reference)
@@ -169,9 +177,10 @@ def test_a_row_shorter_than_two_tiles_pads_with_tokens_that_reach_themselves_alo
 
 def test_one_forward_builds_each_block_mask_once():
     position_ids = _packed_positions()
-    first = kernel._row_block_masks(position_ids, None, 16, 1, sum(DOCUMENTS))
-    assert kernel._row_block_masks(position_ids, None, 16, 1, sum(DOCUMENTS)) is first
-    assert kernel._row_block_masks(position_ids, None, None, 1, sum(DOCUMENTS)) is not first
+    whole = ((0, sum(DOCUMENTS)),)
+    first = kernel._row_block_masks(position_ids, None, 16, 1, sum(DOCUMENTS), whole)
+    assert kernel._row_block_masks(position_ids, None, 16, 1, sum(DOCUMENTS), whole) is first
+    assert kernel._row_block_masks(position_ids, None, None, 1, sum(DOCUMENTS), whole) is not first
 
 
 def test_a_padded_batch_matches_eager():
@@ -347,8 +356,10 @@ def test_a_warmed_model_compiles_nothing_on_its_first_rows(frozen, family):
     with kernel_on_cpu(calls):
         warm_inkling2_relative_flex_kernels(model, dtype=torch.bfloat16, device=torch.device("cpu"))
         # Sliding and full layers share the tiny config's heads and relative extent: one signature, training and
-        # forward-only.
-        assert len(calls) == 2
+        # forward-only, each over a whole row in one call and over a row as two spans, which take fewer queries than
+        # keys and together all of them.
+        whole, spans = [c for c in calls if c[0] == c[1]], [c for c in calls if c[0] < c[1]]
+        assert (len(whole), len(spans), sum(queries for queries, _ in spans)) == (2, 4, 2 * spans[0][1])
         with mock.patch.object(torch._dynamo.config, "error_on_recompile", True):
             for row in rows:
                 for train in (True, False):
@@ -360,10 +371,49 @@ def test_a_warmed_model_compiles_nothing_on_its_first_rows(frozen, family):
                     assert len(calls) == row["input_ids"].shape[0] * _layer_calls(model)
 
 
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_warmed_kernel_runs_a_longer_rows_spans_without_compiling(family):
+    """The warm-up compiles a span's graphs on one row; a row of another length, whose spans have other lengths too,
+    trains and scores on them, since a compile mid-run would stall every peer."""
+    model = _model(torch.bfloat16, family)
+    model.config._attn_implementation = INKLING2_RELATIVE_FLEX
+    (call,) = kernel._warmup_calls(model)
+    length = 2_000  # 15 whole tiles and 80 queries: four spans at four tiles each beside the 80
+    max_queries = 4 * kernel._TILE + length % kernel._TILE
+    position_ids = torch.cat([torch.arange(1_200), torch.arange(length - 1_200)]).unsqueeze(0)
+    calls: list = []
+    with kernel_on_cpu(calls):
+        warm_inkling2_relative_flex_kernels(model, dtype=torch.bfloat16, device=torch.device("cpu"))
+        calls.clear()
+        with mock.patch.object(torch._dynamo.config, "error_on_recompile", True):
+            for train in (True, False):
+
+                def zeros(*shape, train=train) -> torch.Tensor:
+                    return torch.zeros(shape, dtype=torch.bfloat16, requires_grad=train)
+
+                with torch.set_grad_enabled(train):
+                    out, _ = kernel._flex_attention(
+                        zeros(1, call.heads, length, call.head_dim),
+                        zeros(1, call.kv_heads, length, call.head_dim),
+                        zeros(1, call.kv_heads, length, call.head_dim),
+                        None,
+                        call.scaling,
+                        None,
+                        zeros(1, length, call.heads, call.extent).transpose(1, 2),
+                        zeros(1, call.heads, length, 1),
+                        position_ids,
+                        max_queries,
+                    )
+                if train:
+                    out.float().sum().backward()
+    spans = [(end - start, length) for start, end in kernel._query_spans(length, max_queries)]
+    assert (len(spans), calls) == (4, spans * 2)
+
+
 def test_the_warmup_skips_a_model_on_another_attention():
     model = _model()
     model.config._attn_implementation = "eager"
-    with mock.patch.object(kernel, "inkling2_relative_flex_attention", side_effect=AssertionError("warmed")):
+    with mock.patch.object(kernel, "_flex_attention", side_effect=AssertionError("warmed")):
         warm_inkling2_relative_flex_kernels(model, dtype=torch.float32, device=torch.device("cpu"))
         model.config._attn_implementation = INKLING2_RELATIVE_FLEX
         with pytest.raises(AssertionError, match="warmed"):
@@ -427,6 +477,43 @@ def test_a_pin_the_kernel_replaces_is_named_in_a_warning(monkeypatch, caplog):
         _resolve(monkeypatch, None, cuda=True)
         _resolve(monkeypatch, "eager", cuda=True)
         assert "ignoring attn_implementation" not in caplog.text
+
+
+def test_minis_relative_logits_fit_87381_queries_per_call():
+    """24 heads at relative extent 1024, heads inside each query's row as the relative-logits patch lays them out: the
+    last logit q queries read sits at offset q * 24 * 1024 - 1, so a call holds 2**31 // 24576 = 87,381 queries."""
+    bias = torch.empty(1, 2, 24, 1024).transpose(1, 2)
+    assert kernel._queries_per_call(bias) == 87_381
+
+
+def test_a_row_one_call_holds_runs_whole():
+    assert kernel._query_spans(80_000, 87_381) == ((0, 80_000),)
+
+
+def test_a_longer_row_runs_as_balanced_spans_of_whole_tiles():
+    """102,874 queries are 803 whole tiles and 90 more; at 87,381 per call a span holds at most 681 tiles beside those
+    90, so two spans: 401 tiles, then 402 and the 90."""
+    assert kernel._query_spans(102_874, 87_381) == ((0, 51_328), (51_328, 102_874))
+
+
+def test_spans_cover_a_row_in_whole_tiles_within_the_cap():
+    cap = 20_000
+    violations = []
+    for length in range(cap + 1, 300_000, 4_999):
+        spans = kernel._query_spans(length, cap)
+        starts, ends = [start for start, _ in spans], [end for _, end in spans]
+        if starts[0] != 0 or ends[-1] != length or starts[1:] != ends[:-1]:
+            violations.append((length, "coverage"))
+        if any(start % kernel._TILE for start in starts):
+            violations.append((length, "tile"))
+        if any(not kernel._MIN_ROW_LENGTH <= end - start <= cap for start, end in spans):
+            violations.append((length, "size"))
+    assert violations == []
+
+
+def test_a_cap_that_leaves_no_span_past_one_tile_raises():
+    with pytest.raises(ValueError, match="32-bit load offset"):
+        kernel._query_spans(200_000, kernel._TILE)
 
 
 if __name__ == "__main__":

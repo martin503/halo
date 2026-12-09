@@ -390,6 +390,66 @@ All four training configs are byte-identical to `ep1_len26k` (with the row swapp
 - **`cpurerun2`** (final code): ruff check and format pass on the 6 changed files; `test_test_conventions.py`, `test_softcapped_glu.py`, `test_fsdp2_inkling2_loop.py`, `test_inkling2_loop.py` and `test_inkling2_loop_stock_parity.py`: **56 passed, 0 failed**.
 - **Spend for the follow-up**, from wall times: DP2 409, batch E 1,036 and EP2 387 H200-seconds (about $2.5), plus the GPU tests (2 GPUs, time not recorded), two CPU jobs and start-up. **About $5–6** (an estimate, not Modal's bill), within the $25 in caps (caps used: $24.04).
 
+### ZeRO-3 on two H200s (user-approved, cap $9.46)
+
+`--only z3_len26k,z3_len102k --max-runs 2`. Plain DP2 (`torchrun --nproc_per_node=2`, no EP, bf16 experts sharded by FSDP2) with `fsdp_reshard_after_forward: true`, the `ep1_` config plus that one line. Checkout `336fa933` (both changes committed), `git_dirty: false`.
+
+| 26,272 tokens | One H200 (`both_len26k`) | DP2 ZeRO-3 (`z3_len26k`) | DP2 ZeRO-2 (`dp2_len26k`, code before the two changes) |
+|---|---|---|---|
+| Peak allocated per GPU (MiB) | 78,742 | **59,923** | 128,829 (one GPU on that code: 105,182) |
+| Resident per GPU (MiB) | 50,905 | 25,714 | 25,714 |
+| nvidia-smi peak per GPU (MiB) | 79,892 | 66,572 / 66,652 | 142,952 / 143,092 |
+| Steps 3–5 (s) | 12.16, 12.15, 13.06 | 12.59, 12.56, 12.66 | 13.90, 13.85, 13.80 |
+| tokens/s per GPU | 2,109 | **2,085 (−1.1%)** | 1,897 (one GPU on that code: 1,974–1,990, so −4.5%) |
+| Step-1 loss / `grad_norm` | 0.4945 / 0.9215 | 0.4945 / 0.9215 | 0.4916 / 1.941 (= its one GPU) |
+
+- **ZeRO-3 works on Mini** (looped layers re-gathered per pass): 18,819 MiB less per GPU than one H200 at 26k, 1.1% fewer tokens/s per GPU, and step 1 identical to one GPU's. Halo's default for plain DP, ZeRO-2, holds every layer gathered from forward to backward: on the earlier code it peaked 23.6 GB *above* one GPU and ran 4.5% slower. **For multi-GPU Mini SFT, set `fsdp_reshard_after_forward: true`.**
+- **The 102,874-token row crashed in step 1's first forward with `CUDA error: an illegal memory access` on rank 1, not out of memory** (98 GB in nvidia-smi). The error surfaced at the block residual's `cat` (`_block_attention_residual_forward`), which is asynchronous reporting: the fault came earlier in the layer. Likely cause, not confirmed: the attention's compact relative logits are `[1, 24 heads, T, rel_extent 1024]`, which crosses 2³¹ elements past T = 87,381 (79,991: 1.97e9, trained; 102,874: 2.53e9, crashed). A compiled flex-attention `score_mod` indexing them with int32 offsets would fault exactly there. So **rows past ~87k tokens likely fail on any setup**, one GPU included: an attention limit, not memory. One H200's memory limit (~84k, extrapolated) sits just below it, so ZeRO-3 buys little extra row length; its value is multi-GPU without ZeRO-2's memory penalty. Confirming would take a row just under and one just over 87,381 (~$1). A fix would chunk the queries or index the logits in int64 in `halo/models/attention/inkling2_relative_flex.py`; not done, since our rows stop at 64k.
+- Spend: 344 + 298 = 642 H200-seconds (about $0.9) plus host and start-up, about $1.2 (estimate from wall times).
+
+### The attention fix: query spans past 2³¹ relative-logits elements (Halo change, uncommitted, user-approved)
+
+**Cause, confirmed** (`attn_check.py`, `--only attntests`, one H200; one attention call at Mini's geometry, 24 heads, 8 KV heads, head_dim 128, relative extent 1024, bf16, forward and backward, each case in its own process):
+
+| Case | Relative-logits elements | Result |
+|---|---|---|
+| One call, 86,016 tokens | 2.11e9 < 2³¹ | runs, finite, 19.9 GiB |
+| One call, 102,874 tokens (spans disabled) | 2.53e9 > 2³¹ | `CUDA error: an illegal memory access` |
+| Two spans, 102,874 tokens (51,328 + 51,546) | ≤ 1.27e9 per call | runs, finite, 23.8 GiB |
+
+FlexAttention's Triton template types the score function's indices as int32 and loads a captured tensor at `b·s₀ + h·s₁ + q·s₂ + e` without widening (`torch/_inductor/kernel/flex/flex_attention.py`; only the MPS backend checks that captures fit 32-bit). Halo compiles with `dynamic=True` and warms on 2,051-token rows, so nothing re-checks the offset on a longer row.
+
+**Change** (`halo/models/attention/inkling2_relative_flex.py`, not a sensitive path):
+- `_queries_per_call(position_bias)`: how many queries' logits one call addresses within the 32-bit offset, from the tensor's own strides (87,381 for Mini's heads-inside-query layout).
+- `_query_spans(length, max_queries)`: the whole row where it fits (unchanged path, the same view and graph as before), else balanced spans of whole tiles, the last taking the partial tile, each more than one tile (a span of one tile is a different shape class for Dynamo). It raises where no such split exists, for example a heads-outer layout.
+- `_span_block_mask`: a span's block mask over the whole row, with the query offset captured as a tensor in the mask and score functions, so every span reuses one graph.
+- `_flex_attention` is the compiled path split out of the public function; the warm-up also compiles the span graphs, on a row of at least 8 tiles + 3 cut into two spans (load warm-up ~+20 s estimated, not measured).
+- Docs: the attention-kernel bullet of `agent-docs/models/inkling2.md` (link check passes, voice scan clean).
+
+**Tests:**
+- CPU, `tests/cpu/models/test_inkling2_relative_flex.py`: 87,381 for Mini's layout (2³¹ // 24,576 by hand); the spans of 102,874 at that cap (401 tiles, then 402 and the remaining 90); a sweep of lengths keeps the coverage, tile and size rules; the refusal. The existing block-mask tests read whole-row spans now, and the warm-up tests count whole-row and span calls and patch `_flex_attention`.
+- New and not yet run in the image: `test_a_warmed_kernel_runs_a_longer_rows_spans_without_compiling` (spans of a 2,000-token row after warm-up, under `error_on_recompile`).
+- GPU, `tests/gpu/models/test_inkling2_relative_flex.py`: `query_spans_match_one_call` (2,000 tokens, two documents, full and sliding, four spans vs one call, fp32, outputs and every input gradient within 1e-5) and `a_row_past_the_load_offset_runs` (88,064 tokens at Mini's geometry, forward and backward finite).
+
+**Runs:**
+- Round 1 (`attntests`, `cpurerun3`, `z3_len102k`; mounted diff `a2974d65`): the check confirmed the cause; the GPU tests passed; 13 CPU tests failed on my change (old `_row_block_masks` signature; warm-up spans of one tile on the tiny model; the warm-up bypassing a test's stub); the 102,874-token ZeRO-3 row went past the attention and **ran out of memory** (136.9 GiB allocated, 906 MiB more needed), not the illegal access. Round-1 records are `out/*.run1.*`; the crashed pre-fix 102k run is `out/z3_len102k.before_fix.*`.
+- Round 2 (mounted diff `399f9a98`; spans now split whole tiles, the last taking the partial tile): `attntests` all pass, the check again 0 / fault / 0; `cpurerun3` ruff passes, 835 passed, 8 failed, all 8 the known environmental and pre-existing ones (`test_gloo_harness` ×5, `test_host_peak_rss`, `test_references_resolve`, GptOss's cosine).
+- **`z3_len91k`: a 91,589-token row (built with `build_rows.py --targets 92000`; 104 images, 33 turns) trains 5 steps on 2× H200 with ZeRO-3:** 130,281 MiB per GPU (the 1.077 MiB/token fit from 26k predicted 130,269), nvidia-smi 138,264 / 138,764, steps 3–5 68.61, 68.32, 68.31 s (1,339 tokens/s per GPU), loss 0.1759 → 0.1578. No recompile message in its log (not proof: torch doesn't log recompiles by default; the new CPU test checks it).
+- Spend for the fix, from wall and log times: about 1,900 H200-seconds (the 2-GPU runs 509 s and 1,108 s, the two attention-test containers about 6.8 min) plus two CPU jobs of about 7 min, roughly $3.5–4 (an estimate, not Modal's bill), within the caps approved for it ($8.47 + $8.47).
+
+### The ~100k check on two H200s (user-approved)
+
+`--only z3_len99k --max-runs 1` and `--only cpurerun3 --max-runs 1`, mounted diff `de770e65` (the final attention change and tests).
+
+- **A 99,242-token row (`build_rows.py --targets 98000`; 112 images, 34 turns) trains 5 steps on 2× H200 with ZeRO-3:**
+  - 138,529 MiB allocated per GPU (the fit predicted 138,512);
+  - **nvidia-smi 143,102 / 143,070 of 143,771, about 670 MiB free on the card**;
+  - steps 3–5 79.14, 80.15, 79.52 s (1,247 tokens/s per GPU); loss 0.1705 → 0.1548.
+
+  The builder adds whole source files, so its next row is 102,874, which runs out of memory. The limit on two H200s therefore lies between 99,242 and 102,874, and 99k has almost no margin: real rows with more image tokens or another layout could tip it. Cap rows near 95k on this setup.
+- **CPU:** ruff passes; 837 passed (835 before, plus the two cases of `test_a_warmed_kernel_runs_a_longer_rows_spans_without_compiling`), 8 failed, all 8 the known environmental and pre-existing ones. So spans of a new row length reuse the warmed graphs under `error_on_recompile`.
+- Spend: 1,121 H200-seconds plus a CPU job, about $1.8 (an estimate from wall times).
+
 ## After
 
 - **This README:** the commands, results tables (memory by category; EP2 rows with peak per rank, step time, tokens/s/GPU and losses), the git SHA and dirty flag, and a conclusion.
