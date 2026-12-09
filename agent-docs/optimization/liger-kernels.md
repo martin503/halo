@@ -218,12 +218,13 @@ Both rules hold at both application sites, the trainer's re-application included
 
 Where an EP layer owns the routed experts, their activation is Halo's own fused Triton GLU, not
 Liger's: SwiGLU (`GluCombine.silu()`) or tanh-GeGLU (`GluCombine.gelu_tanh()`), chosen by probing the layer's
-`act_fn` and falling back to the family's eager combine when neither kernel computes it. It runs on the
+`act_fn` and falling back to the family's eager combine when neither kernel computes it. Inkling 2's EP layers
+probe their softcapped SwiGLU the same way and latch `GluCombine.softcapped_silu` at its own caps. It runs on the
 grouped-GEMM, per-expert-loop and ETP paths alike.
 
 One row-strided kernel pair (`halo/kernels/fused_glu.py`) serves every combine, each a `GluCombine`
-(`silu`, `gelu_tanh`, `clamped_silu`, `silu_then_clamp`, `gptoss`): the activation, the clamp placement and
-GptOss's `up + 1` are `tl.constexpr`, `alpha` and the bound runtime arguments. On a layer storing one fused
+(`silu`, `gelu_tanh`, `clamped_silu`, `silu_then_clamp`, `gptoss`, `softcapped_silu`): the activation, the clamp
+placement and GptOss's `up + 1` are `tl.constexpr`, `alpha`, the bound and the two softcaps runtime arguments. On a layer storing one fused
 `[gate | up]` projection, a latched `GluCombine` runs its packed form (`GluCombine.packed`), which reads
 both halves in place and writes one `[..., 2M]` gradient.
 

@@ -32,6 +32,7 @@ from halo.models.families.inkling2 import (
     UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD,
     _block_attention_residual_forward,
     _message_attention_residual_forward,
+    _read_messages,
     _router_forward,
     apply_inkling2_patches,
 )
@@ -88,25 +89,6 @@ def test_the_patches_reach_minis_copies():
     assert loop_modeling.get_relative_distance is not UPSTREAM_LOOP_GET_RELATIVE_DISTANCE
 
 
-def test_the_message_residual_matches_upstreams_attention():
-    """The matmul form against upstream's eager attention over the same block states, every looped layer's queries.
-    Both run in fp32 whatever the input, so they agree to fp32 rounding."""
-    config = loop_modeling.Inkling2LoopTextConfig(**TINY_INKLING2_LOOP_TEXT)
-    config._attn_implementation = "eager"
-    module = loop_modeling.Inkling2LoopMessageAttentionResidual(config).double()
-    generator = torch.Generator().manual_seed(2)
-    with torch.no_grad():
-        module.query.copy_(torch.randn(module.query.shape, generator=generator, dtype=torch.float64))
-    hidden = config.hidden_size
-    block_states = torch.randn(2, 5, 3, hidden, generator=generator, dtype=torch.float64)
-    partial = torch.randn(2, 5, hidden, generator=generator, dtype=torch.float64)
-    for loop_layer in range(END - START):
-        upstream = UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD(module, block_states, partial, loop_layer)
-        patched = _message_attention_residual_forward(module, block_states, partial, loop_layer)
-        assert patched.shape == (2, 5, 4, hidden)
-        torch.testing.assert_close(patched, upstream, rtol=1e-6, atol=1e-6)
-
-
 def _message_read_inputs(dtype: torch.dtype = torch.float64):
     config = loop_modeling.Inkling2LoopTextConfig(**TINY_INKLING2_LOOP_TEXT)
     config._attn_implementation = "eager"
@@ -119,9 +101,27 @@ def _message_read_inputs(dtype: torch.dtype = torch.float64):
     return module, block_states, partial
 
 
-def test_the_recomputed_message_read_takes_upstreams_gradients():
-    """The backward reruns the read: the block states, the partial state and the queries take upstream's eager
-    attention's gradients."""
+def _read_through_the_stack(module, block_states, partial, loop_layer):
+    """What a looped layer reads: the model's stack of the pass, then the layer's own messages from it."""
+    return _read_messages(
+        module, _message_attention_residual_forward(module, block_states, partial, loop_layer), loop_layer
+    )
+
+
+def test_the_message_read_matches_upstreams_attention():
+    """The matmul form against upstream's eager attention over the same block states, every looped layer's queries.
+    Both run in fp32 whatever the input, so they agree to fp32 rounding."""
+    module, block_states, partial = _message_read_inputs()
+    with torch.no_grad():
+        for loop_layer in range(END - START):
+            upstream = UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD(module, block_states, partial, loop_layer)
+            patched = _read_through_the_stack(module, block_states, partial, loop_layer)
+            assert patched.shape == (2, 5, 4, block_states.shape[-1])
+            torch.testing.assert_close(patched, upstream, rtol=1e-6, atol=1e-6)
+
+
+def test_the_message_read_takes_upstreams_gradients():
+    """The block states, the partial state and the queries take upstream's eager attention's gradients."""
     module, block_states, partial = _message_read_inputs()
     grad_out = torch.randn(
         2, 5, 4, block_states.shape[-1], generator=torch.Generator().manual_seed(4), dtype=torch.float64
@@ -129,7 +129,7 @@ def test_the_recomputed_message_read_takes_upstreams_gradients():
     grads = {}
     for name, forward in (
         ("upstream", UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD),
-        ("patched", _message_attention_residual_forward),
+        ("patched", _read_through_the_stack),
     ):
         module.query.grad = None
         out = forward(module, block_states, partial, END - START - 1)
@@ -140,20 +140,26 @@ def test_the_recomputed_message_read_takes_upstreams_gradients():
         torch.testing.assert_close(patched, upstream, rtol=1e-6, atol=1e-6)
 
 
-def test_the_message_read_keeps_only_its_inputs_for_the_backward():
-    """The model calls the read outside every layer's checkpoint, so anything it saved beyond its inputs (which the
-    model holds anyway) would live from the forward to the backward, once per later-pass layer call."""
-    module, block_states, partial = _message_read_inputs(torch.float32)
-    inputs = {t.untyped_storage().data_ptr() for t in (block_states, partial, module.query)}
-    saved = []
+def test_a_later_pass_hands_its_looped_layers_one_stack():
+    """Each looped layer reads its messages inside its own checkpoint, from one stack per pass: messages read at model
+    level would reach every layer as a tensor of its own, which the layer's checkpoint keeps until the backward."""
+    model = _tiny()
+    received = []
 
-    def pack(tensor):
-        saved.append(tensor.untyped_storage().data_ptr())
-        return tensor
+    def record(layer, args, kwargs):
+        if len(args) > 2 and args[2] is not None:
+            received.append((args[2].untyped_storage().data_ptr(), args[2].shape[-2]))
 
-    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
-        _message_attention_residual_forward(module, block_states, partial, 0)
-    assert saved and set(saved) <= inputs, f"the read saved {len(set(saved) - inputs)} tensors besides its inputs"
+    for layer in model.model.layers[START:END]:
+        layer.register_forward_pre_hook(record, with_kwargs=True)
+    with torch.no_grad():
+        model(input_ids=_input_ids())
+    blocks = (END - START) // TINY_INKLING2_LOOP_TEXT["n_layers_per_attn_res_block"]
+    assert {
+        "calls": len(received),
+        "stacks": len({ptr for ptr, _ in received}),
+        "stacked_states": {size for _, size in received},
+    } == {"calls": (PASSES - 1) * (END - START), "stacks": PASSES - 1, "stacked_states": {blocks}}
 
 
 def _count_block_calls(model) -> dict[int, int]:
@@ -271,6 +277,14 @@ def test_the_active_flops_thin_every_call_of_an_expert_weight():
 
 # Stands in for the weights of one EP layer's frozen quantized banks (Mini at EP >= 2), which no parameter holds.
 _BANK_WEIGHTS = 1_000_003
+
+
+def test_the_ep_layer_latches_the_fused_softcapped_combine():
+    """Mini's expert activation is Inkling 2's softcapped SwiGLU, so its EP layers run it as the fused combine."""
+    model = _tiny()
+    apply_ep_layers(model, single_process_ep_config())
+    names = {layer._glu_combine_name() for layer in model.modules() if isinstance(layer, EPInkling2LoopMoELayer)}
+    assert names == {"softcapped_silu"}
 
 
 def test_a_frozen_bank_counts_once_per_call(monkeypatch):

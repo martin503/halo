@@ -25,6 +25,9 @@ from tests.common.composite_rows import composite_model_and_rows
 from tests.common.inkling2 import TINY_INKLING2_LOOP_TEXT, excite_messages
 from tests.common.tiny_models import TINY_MOE_FAMILIES, tiny_family_model
 
+LOOP_START = TINY_INKLING2_LOOP_TEXT["loop_layer_index_start"]
+LOOP_END = TINY_INKLING2_LOOP_TEXT["loop_layer_index_end"]
+
 
 @pytest.fixture(autouse=True, scope="module")
 def _patched():
@@ -69,7 +72,9 @@ def test_the_wrap_casts_inputs_unless_a_layer_takes_fp32(family, casts):
 
 
 @pytest.mark.parametrize("cast_forward_inputs", [None, True], ids=["as resolved", "forced cast (control)"])
-def test_a_bf16_fsdp2_forward_keeps_minis_fp32_messages(single_rank_mesh, cast_forward_inputs):
+def test_a_bf16_fsdp2_forward_keeps_minis_fp32_stack(single_rank_mesh, cast_forward_inputs):
+    """A later pass hands each looped layer the previous pass's stack in fp32: as resolved the wrap leaves it fp32 and
+    the loss is one process's; a forced cast hands the layers the run dtype."""
     model = _tiny("inkling2_loop_text")
     input_ids = torch.randint(
         3, TINY_INKLING2_LOOP_TEXT["vocab_size"], (1, 40), generator=torch.Generator().manual_seed(1)
@@ -79,12 +84,18 @@ def test_a_bf16_fsdp2_forward_keeps_minis_fp32_messages(single_rank_mesh, cast_f
     cast = _should_cast_forward_inputs(model) if cast_forward_inputs is None else cast_forward_inputs
     policy = mixed_precision_policy(torch.bfloat16, fp32_reduce=True, cast_forward_inputs=cast)
     apply_fsdp2_per_layer(model, single_rank_mesh, policy, False, IdentityParamSet())
+    stacks = set()
+    for layer in model.model.layers[LOOP_START:LOOP_END]:
+        # After the wrap, so it sees what the wrap's own pre-forward hook hands the layer.
+        layer.register_forward_pre_hook(
+            lambda _, args: stacks.add(args[2].dtype) if len(args) > 2 and args[2] is not None else None
+        )
     loss = _loss(model, input_ids)
 
     if cast_forward_inputs is None:
-        assert torch.equal(loss, expected)
+        assert (torch.equal(loss, expected), stacks) == (True, {torch.float32})
     else:
-        assert not torch.equal(loss, expected), "premise: the cast rounds the messages"
+        assert stacks == {torch.bfloat16}, "premise: the cast reaches the stack"
 
 
 def test_an_image_row_runs_at_bf16_with_fp32_pixels():

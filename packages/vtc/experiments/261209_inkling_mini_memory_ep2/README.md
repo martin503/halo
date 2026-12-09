@@ -1,6 +1,6 @@
 # 261209 Inkling-2-Mini SFT: where the per-token memory goes, and EP2 over frozen experts (handoff plan)
 
-**Status (2026-12-09): done (H200 only).** Steps 1 and 2 ran; a Halo change (the message read recomputed in the backward, uncommitted) moves the one-H200 limit from 26,272–33,352 to 41,726–50,048 tokens at unchanged speed; a compiled-GLU prototype adds 6–7% speed and 0.24 MiB/token but needs the user's approval for sensitive paths. See [Conclusion](#conclusion). Written 2026-12-09 as a handoff for a Claude session started from the repo root (`/Users/marcin.mazur/repos/whitecircle/halo-private`). Update this README as you go: it is the only tracked file in this folder.
+**Status (2026-12-09): done (H200 only); follow-up done, see [Follow-up results](#follow-up-results-batch-e-the-ep2-run-gpu-and-cpu-tests).** Steps 1 and 2 ran; a Halo change (the message read recomputed in the backward, uncommitted) moves the one-H200 limit from 26,272–33,352 to 41,726–50,048 tokens at unchanged speed; a compiled-GLU prototype adds 6–7% speed and 0.24 MiB/token but needs the user's approval for sensitive paths. See [Conclusion](#conclusion). Written 2026-12-09 as a handoff for a Claude session started from the repo root (`/Users/marcin.mazur/repos/whitecircle/halo-private`). Update this README as you go: it is the only tracked file in this folder.
 
 ## Question
 
@@ -290,6 +290,9 @@ def softcapped_swiglu(gate, up, gate_cap: float, up_cap: float):
 
 ## Conclusion
 
+**Update after the follow-up (2026-12-09):** with the messages lever and the fused softcapped GLU (both uncommitted Halo changes, tested in the image and on H200), Mini costs 1.077 MiB/token past its weights. **One H200 trains 79,991-token image rows**, and 26k rows run 6% faster than this morning. EP2 is not needed for any row we have. DP2 reproduces EP1's step-1 `grad_norm` exactly, so the EP2 gap is the model's sensitivity, not a scaling bug. The points below are the state before the follow-up.
+
+
 1. **Where the per-token memory went (EP1, fused loss, 2.92 MiB/token):** two thirds was forward state held for the backward, mostly Mini's message read. transformers computes the messages outside each looped layer's checkpoint, so its fp32 intermediates (1.69 MiB/token over 24 calls) stayed alive until the backward. A third was one layer's recompute, led by the expert GLU's fp32 intermediates. The plan's hypothesis (saved layer inputs under a third, the rest the recompute) is refuted.
 2. **EP2 over frozen quantized experts works on two H200s** (image rows under EP verified for Mini), but it buys little. It frees 40 GiB of weights per rank yet costs 0.64 MiB/token more per rank, so its limit is 33,352–41,726 (EP1 then: 26,272–33,352), at **10.9% fewer tokens/s per GPU** (1,774 vs 1,990 at 26k). With the message-read change, one H200 at EP1 already trains rows EP2 couldn't. **Recommendation: don't use EP2 for Mini SFT on H200.**
 3. **The message-read change** (Halo, `halo/models/families/inkling2.py`, not a sensitive path, uncommitted) cuts 0.84 MiB/token. It leaves training bit-identical in the logged loss and `grad_norm` and speed unchanged within noise. **One H200 now trains 41,726-token rows** (peak 137,376 MiB, 1,781 tokens/s); 50,048 runs out of memory. That covers the resolved-trajectory rows (34,447) and all-trajectory rows (41,422) from `PLAN.md`, but not the W = 8 rest20 rows up to 64k.
@@ -299,6 +302,93 @@ def softcapped_swiglu(gate, up, gate_cap: float, up_cap: float):
 
    Together they would leave about 1.1 MiB/token. Over the measured intercept (about 50,500 MiB) that puts the one-H200 limit near 80k tokens: an estimate from the fits, not measured.
 5. Open: EP2's step-1 `grad_norm` (0.4528 vs 1.941) is more likely this model's extreme sensitivity to numeric perturbation than a DP scaling bug (the compiled GLU, a ULP-level change, gave 0.3805), but a DP2 run without EP would settle it.
+
+## Follow-up (2026-12-09): the three next steps
+
+The user committed the message-read change (`8f6631bf`) and approved all three next steps:
+- the fused softcapped SwiGLU as a Halo change in the two sensitive files, on the account given in the session: `halo/kernels/fused_glu.py` gains a fourth activation in the shared Triton GLU pair; `halo/distributed/expert_parallel/families/inkling2.py` latches it for Small and Mini at every `ep_size` after a bit-exact probe; ULP-level numerics; no relock or rebuild; warmed by the EP warm-up;
+- the messages lever (each looped layer reads its messages inside its own checkpoint);
+- the open check (plain DP2 without EP).
+
+Modal budget: up to $25 in caps.
+
+### Open check: plain DP2 (no EP) settles the `grad_norm` question
+
+`dp2_len26k`: the `ep1_len26k` config under `torchrun --nproc_per_node=2` (FSDP2, bf16 experts, no EP), `--only dp2_len26k --max-runs 1`, checkout `8f6631bf` clean, wall 204.5 s.
+
+| `len26k` | EP1, one H200 | DP2, two H200s | EP2 frozen banks, two H200s |
+|---|---|---|---|
+| Step-1 loss | 0.4916 | **0.4916** | 0.4937 |
+| Step-1 `grad_norm` | 1.941 | **1.941** | 0.4528 |
+
+- **DP2 reproduces EP1's step 1 exactly, so Halo's data-parallel loss normalization and norm reduction are right.** EP2's lower `grad_norm` comes with a different forward (loss +0.4%: Halo's per-GEMM dequantization of the banks vs transformers' bf16 conversion), and a ULP-level change (the compiled GLU) also moved it (0.3805). This model's step-1 gradient norm is extremely sensitive to numeric perturbation; there is no scaling bug in the DP path. An EP-specific scaling bug isn't strictly excluded, but nothing points to one.
+- From step 2 DP2 moves away from EP1 (loss 0.4897 vs 0.4935, `grad_norm` 0.4356 vs 3.442): the sharded optimizer step differs numerically.
+- DP2 shards the weights (25.7 GB resident per rank) but peaks at 128,829 MiB per rank at 26k, above one GPU's 105,182 (with the message-read change). Not investigated.
+
+### The messages lever (Halo change, `halo/models/families/inkling2.py`, not a sensitive path)
+
+Upstream's loop can't be changed through the existing hooks. A reentrant checkpoint returns gradients only for positional tensor inputs, so the previous pass's states must enter the layer positionally. So:
+- `_message_attention_residual_forward` no longer reads. It returns the previous pass's block states stacked with its last hidden state, in fp32, built once per pass: weak references on the module return the same stack for all 12 calls of a pass.
+- `_text_model_forward` wraps `Inkling2LoopTextModel.forward` (delegating, as Qwen4's wrapper does) and adds the model's `message_input` as a keyword, which upstream passes to every decoder layer.
+- `_decoder_layer_forward` pops that keyword. On a later pass's looped layer, it replaces the stack in the `messages` slot with `_read_messages(message_input, stack, layer_idx - loop_start)`, inside the layer's checkpoint.
+- `_RecomputedMessageRead` is gone. `verify_upstream_parameters` now also guards the text model's forward and both looped-layer forwards (`messages` third).
+- The stack is fp32 (upstream's `.float()` after the `cat`), so an fp32 tensor still crosses the looped layer's boundary and `FP32_INTERLAYER_RESIDUAL_ATTR` keeps its reason. Removing it would turn FSDP2's forward-input cast on for the whole model, root image inputs included.
+- **Host check** (`$TMPDIR/check_lever.py`, tiny Mini on transformers 5.26 with the three pieces extracted by `ast` and the message step of the layer wrapper): with reentrant checkpointing, the logits and all 225 gradients are **bit-identical** to Halo's previous model-level read, `message_input.query` included. Against stock transformers (attention-interface read) they agree to fp32 rounding, as before. The looped layers receive 8 stacks from 2 storages (one per later pass).
+- The loop decoder classes and the text model are identical in transformers 5.24.1 (the image) and 5.26 (fetched with `uv run --no-project --python 3.12 --with transformers==5.24.1`).
+
+### The fused softcapped GLU (Halo change in two sensitive files, approved)
+
+- `halo/kernels/fused_glu.py`:
+  - `_SOFTCAPPED_SILU = 3` in the shared kernel pair: `tanh(g / cg) * cg * sigmoid(g) * tanh(u / cu) * cu` in fp32, with `tl.math.div_rn` for torch's IEEE division.
+  - Backward: `dgate = dout * cu·tanh(u/cu) * ((1 - tanh²(g/cg)) * σ(g) + cg·tanh(g/cg) * σ(g)(1 - σ(g)))` and `dup = dout * cg·tanh(g/cg) * σ(g) * (1 - tanh²(u/cu))`.
+  - `gate_cap`/`up_cap` are runtime kernel arguments of every combine. `GluCombine.softcapped_silu(gate_cap, up_cap)`, `softcapped_silu_mul_eager` (upstream's ops in upstream's order; CPU and `HALO_FUSED_GLU=0`).
+  - `resolve_softcapped_glu_mul(act_fn)` latches the combine at the module's own caps only if the module computes it bit for bit over the 11×11 probe grid; otherwise it keeps the module's `forward` and warns.
+- `halo/distributed/expert_parallel/families/inkling2.py`: `_adopt_expert_compute` latches `resolve_softcapped_glu_mul(experts.act_fn)` for Small and Mini. The EP layer's existing `_warm_expert_activation` compiles it before the first dispatch at `ep_size > 1`.
+- **Host check** of the eager mirror and probe (extracted by `ast`): both families latch at (4.0, 25.0); the mirror equals upstream's `Inkling2SoftcappedSwiGLU` and `Inkling2LoopSoftcappedSwiGLU` bit for bit in fp32 and bf16; an activation with another formula keeps its own forward.
+- **Tests:** `tests/cpu/kernels/test_softcapped_glu.py` (new: eager mirror vs both upstream activations, latch at non-release caps 3.0/17.0, another formula keeps its forward); `test_the_ep_layer_latches_the_fused_softcapped_combine` in `tests/cpu/models/test_inkling2_loop.py`; `tests/gpu/kernels/test_fused_glu.py` (the softcapped combine joins the standard pairs, the packed-vs-halves bit-identity loop and the `HALO_FUSED_GLU=0` switch test).
+- **Docs:** `agent-docs/optimization/liger-kernels.md` (Fused GLU under an EP layer), `agent-docs/optimization/torch-compile.md` (the combine list), `agent-docs/models/inkling2.md` (EP layer, LoRA, message read, test list). Links pass; the voice scanner adds nothing over the limit (`liger-kernels.md`'s 2 predate the edit).
+
+### Follow-up results (batch E, the EP2 run, GPU and CPU tests)
+
+Mounted: `8f6631bf` plus the two changes (mounted-diff sha256 `77e92e6e…` for the GPU runs and tests). The final code adds two things after those runs. `_read_messages` upcasts its input (`stacked_states.float()`, a no-op on the fp32 stack the runs read, so their numbers stand). And the tests got fixes (below); `cpurerun2` ran on that final code (`3864cce1…`).
+
+**Commands** (from `packages/vtc`): `uv run modal run experiments/261209_inkling_mini_memory_ep2/modal_app.py` with
+- `--only lever_len26k,both_len26k,both_len64k,both_len79k --max-runs 4`; `lever_` sets `HALO_FUSED_GLU=0`, so only the messages lever is on;
+- `--only ep2both_len26k --max-runs 1`;
+- `--only gputests --max-runs 1`;
+- `--only cpu --max-runs 1`;
+- `--only cpurerun2 --max-runs 1`.
+
+All four training configs are byte-identical to `ep1_len26k` (with the row swapped), and `ep2both_len26k` to `ep2_len26k`. A fourth simultaneous `modal run` was refused once ("App create rate limit exceeded") before anything started, and was relaunched.
+
+| One H200, EP1, fused loss | Peak allocated (MiB) | Steps 3–5 (s) | tokens/s (avg) | Step-1 loss / `grad_norm` |
+|---|---|---|---|---|
+| 26,272, message read at model level (`msg_len26k`, before) | 105,182 | 13.02, 13.03, 13.88 | 1,974 | 0.4916 / 1.941 |
+| 26,272, messages lever only (`lever_len26k`) | **85,094** | 12.98, 12.99, 13.93 | 1,975 | 0.4916 / 1.944 |
+| 26,272, both changes (`both_len26k`) | **78,742** | 12.16, 12.15, 13.06 | **2,109** | 0.4945 / 0.9215 |
+| 64,723, both changes (`both_len64k`) | **120,156** | 39.06, 39.03, 41.48 | 1,624 | 0.2195 / 0.4193 |
+| 79,991, both changes (`both_len79k`) | **136,603** | 52.98, 52.94, 55.93 | 1,483 | 0.1875 / 0.452 |
+
+| Two H200s, EP2 frozen banks, both changes (`ep2both_len26k`) | Peak per rank (MiB) | Resident per rank | Steps 3–5 (s) | tokens/s/GPU |
+|---|---|---|---|---|
+| 26,272 | 55,874 / 55,272 | 9,865 | 13.82, 13.83, 13.81 | 1,901 (EP1 with both: 2,109, so −9.9%) |
+
+- **Messages lever: −20,088 MiB at 26k (0.76 MiB/token), at unchanged speed.** The forward is unchanged (step-1 loss 0.4916). The gradient is not bit-identical in bf16 (step-1 `grad_norm` 1.944 vs 1.941). Mechanism, checked in isolation on the host (`$TMPDIR/accum_check.py`: one bf16 state, 12 reads, the old structure vs the shared stack): the old read cast `cat(...).float()` per layer, so each of the 12 layers' gradients went back through its own cast and was summed in bf16. The shared fp32 stack sums them in fp32 and casts once. Forward equal; max error of the gradient vs an fp64 reference 1.8e-1 (old) vs 5.7e-2 (new). In fp32 there's no cast, hence the host check's bit-identity.
+- **Cached generation** (host, `$TMPDIR/check_generate.py`, tiny Mini, fp32, greedy, 12 new tokens): with the new read the generated tokens are identical and every step's scores bit-identical to Halo's previous model-level read. The cached decode agrees with an uncached forward to 3e-7.
+- **Fused GLU on top: another −6,352 MiB at 26k (0.24 MiB/token) and +6.8% tokens/s**, the compiled prototype's numbers.
+- **Per-token cost with both: 1.077 MiB/token** (26k → 79k: 57,861 MiB over 53,719 tokens; the 64k point lands within 1 MiB of the line), from 2.92 this morning. Intercept 50,446 MiB ≈ the resident weights. **One H200 now trains 79,991-token rows** (138,748 MiB in nvidia-smi of 143,771); the next row, 102,874, wasn't run. The fit puts the limit near 84k (an extrapolation, not measured).
+- At 26k, the start of today (127,143 MiB, 1,990 tokens/s) vs now (78,742, 2,109): **−38% memory, +6% throughput**.
+- EP2 with both changes trains, the fused GLU warmed by the EP warm-up (no stall under DeepEP), at 10% fewer tokens/s per GPU than one card. One card now covers every row length we have, so EP2 stays not recommended.
+- **GPU tests** (`gputests`, one 2× H200 container, 25-minute cap, container time not recorded): all five return 0.
+  - `tests/gpu/kernels/test_fused_glu.py`: 53 checks passed, the softcapped combine's fp32/bf16 matches-eager, layout and packed-vs-halves bit-identity checks and the switch test among them.
+  - `test_ep_family_vs_reference.py --family inkling2_text` and `--family inkling2_loop_text`.
+  - `test_lazy_load_inkling2_frozen.py --family inkling2` and `--family inkling2_loop`.
+- **CPU tests** (`cpu`, 28 paths): ruff passes; 1,868 passed, 10 failed. 8 are the known environmental and pre-existing ones (`test_gloo_harness` ×5, `test_host_peak_rss`, `test_references_resolve`, GptOss's cosine). 2 were the change's:
+  - the new test file lacked the `if __name__ == "__main__"` pytest entry the conventions require (added);
+  - the FSDP2 control `test_a_bf16_fsdp2_forward_keeps_minis_fp32_messages[forced cast (control)]` asserted that a forced bf16 cast changes the loss. The looped layers now take the fp32 stack of bf16-exact values, which the cast doesn't round. The test, renamed `test_a_bf16_fsdp2_forward_keeps_minis_fp32_stack`, now checks what the setting governs: as resolved, the layers receive fp32 and the loss equals one process's; under a forced cast they receive bf16. `FP32_INTERLAYER_RESIDUAL_ATTR` stays, and its comment now gives the remaining reason (a non-reentrant checkpoint would save the run dtype where the recompute keeps fp32). Removing it would also turn the cast on for Mini's root inputs (fp32 pixels), a behavior change not made here.
+  - The first CPU run's records are `out/cpu.run1.json|log`; this run overwrote `out/cpu.json|log`.
+- **`cpurerun2`** (final code): ruff check and format pass on the 6 changed files; `test_test_conventions.py`, `test_softcapped_glu.py`, `test_fsdp2_inkling2_loop.py`, `test_inkling2_loop.py` and `test_inkling2_loop_stock_parity.py`: **56 passed, 0 failed**.
+- **Spend for the follow-up**, from wall times: DP2 409, batch E 1,036 and EP2 387 H200-seconds (about $2.5), plus the GPU tests (2 GPUs, time not recorded), two CPU jobs and start-up. **About $5–6** (an estimate, not Modal's bill), within the $25 in caps (caps used: $24.04).
 
 ## After
 
