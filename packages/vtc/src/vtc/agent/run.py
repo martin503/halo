@@ -27,6 +27,7 @@ from vtc.agent.daytona_sandbox import DaytonaEnvironment, delete_labeled_sandbox
 from vtc.agent.proxy import route_daytona_through_proxy, route_swerex_through_proxy
 from vtc.agent.records import TaskRecord, usage_fields
 from vtc.render.tokens import ReasoningEffort
+from vtc.tasks import swe_rebench
 
 PACKAGE_ROOT = Path(__file__).parents[3]
 RUNS_DIR = PACKAGE_ROOT / 'runs'
@@ -37,6 +38,7 @@ SWEREX_APP = 'swe-rex'  # the Modal app SWE-ReX 1.4.0 creates every sandbox in
 OFFLINE_ENVIRONMENT = 'vtc.agent.sandbox.OfflineModalEnvironment'
 TASK_ENV_ENVIRONMENT = 'vtc.agent.sandbox.TaskEnvModalEnvironment'
 DAYTONA_ENVIRONMENT = 'vtc.agent.daytona_sandbox.DaytonaEnvironment'
+SWEBENCH_WORKDIR = '/testbed'  # where SWE-bench images hold the repository
 TEXT_MODEL_CLASS = 'vtc.agent.model.InklingTinkerModel'
 
 # PLAN.md Phase 3: L0 is text mode; L1..L5 render more and more of the context.
@@ -127,6 +129,14 @@ class TaskSubset(BaseModel):
     split: str
     selection: str
     instance_ids: list[str]
+    # A Hub commit of the dataset; required for SWE-rebench, whose task tree is fetched per task.
+    revision: str | None = None
+
+    @model_validator(mode='after')
+    def _swe_rebench_is_pinned(self) -> 'TaskSubset':
+        if self.dataset == swe_rebench.REPO and not self.revision:
+            raise ValueError(f'a {swe_rebench.REPO} subset needs a pinned revision')
+        return self
 
 
 def load_yaml_model[M: BaseModel](cls: type[M], path: Path) -> M:
@@ -246,13 +256,12 @@ def run_instance(
     tags = {'vtc_run': common['run_id'], 'vtc_instance': instance_id}
     try:
         model = get_model(config=mini_config['model'])
-        env = get_sb_environment(
-            instance_config(mini_config, config.sandbox, tags, instance), instance
-        )
+        own_config = instance_config(mini_config, config.sandbox, tags, instance)
+        env = get_sb_environment(own_config, instance)
         assert isinstance(env, SwerexModalEnvironment | DaytonaEnvironment), (
             f'expected a Modal or Daytona sandbox: {env}'
         )
-        agent = DefaultAgent(model, env, **mini_config['agent'])
+        agent = DefaultAgent(model, env, **own_config['agent'])
         agent.run(instance['problem_statement'])
     except Exception as exc:
         error = f'{type(exc).__name__}: {exc}\n{traceback.format_exc()}'
@@ -288,7 +297,8 @@ def run_instance(
 def instance_config(
     mini_config: dict, sandbox: Sandbox, tags: dict[str, str], instance: dict
 ) -> dict:
-    """The run's mini-swe-agent config with the instance's tags (Modal) or labels (Daytona)."""
+    """The run's mini-swe-agent config with the instance's tags (Modal) or labels (Daytona), and,
+    for a task whose repository isn't at /testbed (SWE-rebench), its own working directory."""
     config = copy.deepcopy(mini_config)
     if sandbox.backend == 'daytona':
         config['environment']['labels'] = tags
@@ -301,6 +311,14 @@ def instance_config(
         DAYTONA_ENVIRONMENT,
     ):
         config['environment']['image'] = get_swebench_docker_image_name(instance)
+    workdir = instance.get('workdir')
+    if workdir is not None:
+        config['environment']['cwd'] = workdir
+        template = config['agent']['instance_template']
+        # swebench.yaml names the working directory once ("files in /testbed (this is the
+        # working directory for all your subsequent commands)").
+        assert template.count(SWEBENCH_WORKDIR) == 1, 'swebench.yaml no longer names /testbed once'
+        config['agent']['instance_template'] = template.replace(SWEBENCH_WORKDIR, workdir)
     return config
 
 
@@ -403,6 +421,9 @@ def sandbox_environment(sandbox: Sandbox) -> dict[str, Any]:
 
 
 def load_instances(subset: TaskSubset, instance_ids: list[str]) -> list[dict]:
+    if subset.dataset == swe_rebench.REPO:
+        assert subset.revision is not None, 'the subset validator requires a revision'
+        return [swe_rebench.fetch_task(i, subset.revision).instance() for i in instance_ids]
     from datasets import load_dataset  # heavy; only a real run needs it
 
     wanted = set(instance_ids)

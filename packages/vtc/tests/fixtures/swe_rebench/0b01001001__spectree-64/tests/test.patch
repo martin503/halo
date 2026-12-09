@@ -1,0 +1,73 @@
+diff --git a/tests/common.py b/tests/common.py
+index 0f2d696..83b4140 100644
+--- a/tests/common.py
++++ b/tests/common.py
+@@ -1,7 +1,7 @@
+ from enum import IntEnum, Enum
+ from typing import List
+ 
+-from pydantic import BaseModel, root_validator
++from pydantic import BaseModel, root_validator, Field
+ 
+ 
+ class Order(IntEnum):
+@@ -43,7 +43,7 @@ class Cookies(BaseModel):
+ class DemoModel(BaseModel):
+     uid: int
+     limit: int
+-    name: str
++    name: str = Field(..., description='user name')
+ 
+ 
+ def get_paths(spec):
+diff --git a/tests/test_utils.py b/tests/test_utils.py
+index bf3426d..f00c65b 100644
+--- a/tests/test_utils.py
++++ b/tests/test_utils.py
+@@ -94,12 +94,38 @@ def test_parse_params():
+     assert parse_params(demo_func, [], models) == []
+     params = parse_params(demo_class.demo_method, [], models)
+     assert len(params) == 3
+-    assert params[0] == {
+-        'name': 'uid',
+-        'in': 'query',
+-        'required': True,
+-        'schema': {
+-            'title': 'Uid',
+-            'type': 'integer',
+-        }
++    assert params[0]['name'] == 'uid'
++    assert params[0]['in'] == 'query'
++    assert params[0]['required'] is True
++    assert params[0]['schema'] == {
++        'title': 'Uid',
++        'type': 'integer',
+     }
++
++
++def test_query_field_description_in_generated_spec():
++    class DocumentBackend:
++        def __init__(self, spec_tree):
++            self.spec_tree = spec_tree
++
++        def find_routes(self):
++            return [None]
++
++        def parse_path(self, route):
++            return '/query', []
++
++        def parse_func(self, route):
++            return [('GET', query_endpoint)]
++
++        def bypass(self, func, method):
++            return False
++
++    spec_tree = SpecTree(backend=DocumentBackend)
++
++    @spec_tree.validate(query=DemoModel)
++    def query_endpoint():
++        pass
++
++    params = spec_tree.spec['paths']['/query']['get']['parameters']
++    name_param = next(param for param in params if param['name'] == 'name')
++    assert name_param['description'] == 'user name'

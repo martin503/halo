@@ -1,14 +1,25 @@
+import functools
 import json
+import math
+import shlex
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 import anyio
 import modal
+from daytona import AsyncDaytona
+from daytona.v0 import (
+    AsyncSandbox,
+    CreateSandboxFromImageParams,
+    DaytonaNotFoundError,
+    DaytonaProcessExecutionTimeoutError,
+    Resources,
+)
 from loguru import logger
 from pydantic import BaseModel, ConfigDict
 from swebench.harness.constants import CONTAINER_PATCH_FILE
@@ -19,6 +30,8 @@ from swebench.image_builder.constants import CONTAINER_WORKDIR
 from swebench.types import TestSpec
 from tqdm import tqdm
 
+from vtc.agent import daytona_sandbox
+from vtc.agent.daytona_sandbox import delete_labeled_sandboxes
 from vtc.agent.records import TaskRecord
 from vtc.agent.run import (
     PACKAGE_ROOT,
@@ -31,11 +44,17 @@ from vtc.agent.run import (
     sandbox_usd,
     terminate_sandboxes,
 )
+from vtc.tasks import swe_rebench
+from vtc.tasks.swe_rebench import SweRebenchTask, fetch_task
 
 # swebench 5.0.2's own Modal path is broken (it builds images from scripts its TestSpec no longer
-# has), so `vtc grade` runs the steps of its Docker `run_instance` in Modal sandboxes started from
-# the same prebuilt images; patch application, eval script and grading are swebench's.
-HARNESS = f'swebench {version("swebench")} grading, vtc Modal runner'
+# has), so `vtc grade` runs the steps of its Docker `run_instance` in sandboxes (Modal or Daytona,
+# the run's own backend) started from the same prebuilt images; patch application, eval script and
+# grading are swebench's.
+HARNESS = {
+    'modal': f'swebench {version("swebench")} grading, vtc Modal runner',
+    'daytona': f'swebench {version("swebench")} grading, vtc Daytona runner',
+}
 GRADE_APP = 'vtc-grade'
 TEST_TIMEOUT_SECONDS = 1800  # the harness's default per-instance test timeout
 TIMEOUT_EXIT_CODE = 124  # coreutils `timeout`
@@ -43,8 +62,15 @@ TIMEOUT_EXIT_CODE = 124  # coreutils `timeout`
 GRADE_SANDBOX = Sandbox(
     cpu=4, memory_mib=4096, runtime_timeout_seconds=TEST_TIMEOUT_SECONDS + 1200
 )
+# Daytona: the same shape in whole units; the network stays open, as in swebench's harness and the
+# Modal runner (test suites may touch it), unlike the agent's sandboxes.
+DAYTONA_GRADE_CPU, DAYTONA_GRADE_MEMORY_GIB, DAYTONA_GRADE_DISK_GIB = 4, 4, 10
+DAYTONA_COMMAND_SECONDS = 600  # commands other than the eval script (patching, git diff)
 GRADE_WORKERS = 8
 EVAL_SCRIPT = '/eval.sh'
+# Where Harbor puts a SWE-rebench task's tests/ and where its test.sh writes the verdict.
+REBENCH_TESTS = '/tests'
+REBENCH_VERIFIER = '/logs/verifier'
 GIT_DIFF = 'git -c core.fileMode=false diff'
 # swebench 5 grades from datasets carrying each instance's image, eval script and log parser. The
 # agent ran on the original dataset; the regraded one has the same instances, problem statements,
@@ -79,6 +105,30 @@ class Outcome:
     sandbox_seconds: float | None
 
 
+class GradeSandbox(Protocol):
+    """The few operations grading needs from one instance's sandbox."""
+
+    @property
+    def name(self) -> str: ...
+
+    async def shell(self, command: str, timeout: int | None = None) -> tuple[int, str]:
+        """Exit code and combined output, as Docker's exec_run gives them, run in the task's
+        working directory; -1 when the sandbox's own deadline stopped the command."""
+        ...
+
+    async def write_bytes(self, data: bytes, path: str) -> None: ...
+
+    async def terminate(self) -> None: ...
+
+
+# (task, image, working directory) -> a started sandbox.
+type StartSandbox = Callable[[TaskRecord, str, str], Awaitable[GradeSandbox]]
+# One instance's grading steps in a sandbox it starts: (status, note).
+type GradeOne = Callable[
+    [StartSandbox, TaskRecord, Path], Awaitable[tuple['GradeStatus', str | None]]
+]
+
+
 def grade(
     config_path: Path,
     seed: int,
@@ -87,7 +137,8 @@ def grade(
     allow_dirty: bool,
     runs_dir: Path = RUNS_DIR,
 ) -> list[GradeRecord]:
-    """Grade a run's finished instances with SWE-bench's grading on Modal; resumable.
+    """Grade a run's finished instances in sandboxes of the run's own backend (Modal or Daytona):
+    swebench's grading for SWE-bench, the task's own Harbor verifier for SWE-rebench; resumable.
 
     ``runs_dir`` is where the run's folder lives (experiments keep theirs in their own folder).
     """
@@ -99,9 +150,10 @@ def grade(
     grades = read_records(GradeRecord, run_dir / 'grades')
     todo = pending(subset.instance_ids, tasks, grades, max_tasks)
     to_test = [t for t in todo if t.patch.strip()]
-    cap = len(to_test) * sandbox_usd(GRADE_SANDBOX, GRADE_SANDBOX.runtime_timeout_seconds)
+    backend = config.sandbox.backend
+    cap = len(to_test) * grade_usd(backend, GRADE_SANDBOX.runtime_timeout_seconds)
     logger.info(
-        f'{run_id}: {len(todo)} to grade ({len(to_test)} in sandboxes, '
+        f'{run_id}: {len(todo)} to grade ({len(to_test)} in {backend} sandboxes, '
         f'{len(todo) - len(to_test)} empty patches), {len(grades)} graded, '
         f'{len(subset.instance_ids) - len(tasks)} without a run record; '
         f'sandbox cost cap ${cap:.2f}'
@@ -115,7 +167,7 @@ def grade(
         )
 
     def save(task: TaskRecord, outcome: Outcome) -> GradeRecord:
-        record = grade_record(task, outcome, run_dir, git_sha, git_dirty)
+        record = grade_record(task, outcome, run_dir, git_sha, git_dirty, HARNESS[backend])
         path = run_dir / 'grades' / f'{task.instance_id}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(record.model_dump_json(indent=2) + '\n')
@@ -123,15 +175,18 @@ def grade(
 
     new = [save(t, Outcome('empty_patch', None, None)) for t in todo if not t.patch.strip()]
     if to_test:
-        dataset = GRADING_DATASETS[subset.dataset]
-        specs = load_test_specs(dataset, subset.split, [t.instance_id for t in to_test])
+        graders = task_graders(subset, [t.instance_id for t in to_test])
         try:
-            new += anyio.run(grade_instances, to_test, specs, run_dir, save)
+            new += anyio.run(grade_on, backend, to_test, graders, run_dir, save)
         finally:
-            stopped = terminate_sandboxes({'vtc_grade': run_id}, app_name=GRADE_APP)
+            labels = {'vtc_grade': run_id}
+            if backend == 'daytona':
+                stopped = delete_labeled_sandboxes(labels)
+            else:
+                stopped = terminate_sandboxes(labels, app_name=GRADE_APP)
             if stopped:
-                logger.warning(f'terminated {stopped} grading sandboxes left running')
-    log_grade_summary(subset, tasks, read_records(GradeRecord, run_dir / 'grades'))
+                logger.warning(f'stopped {stopped} grading sandboxes left running')
+    log_grade_summary(subset, tasks, read_records(GradeRecord, run_dir / 'grades'), backend)
     return new
 
 
@@ -153,6 +208,20 @@ def pending(
     return todo[:max_tasks]
 
 
+def task_graders(subset: TaskSubset, instance_ids: Sequence[str]) -> dict[str, GradeOne]:
+    """Each instance's grading steps: the task's Harbor verifier for SWE-rebench, swebench's
+    for SWE-bench."""
+    if subset.dataset == swe_rebench.REPO:
+        assert subset.revision is not None, 'the subset validator requires a revision'
+        revision = subset.revision
+        return {
+            i: functools.partial(grade_rebench_instance, rebench=fetch_task(i, revision))
+            for i in instance_ids
+        }
+    specs = load_test_specs(GRADING_DATASETS[subset.dataset], subset.split, instance_ids)
+    return {i: functools.partial(grade_instance, spec=specs[i]) for i in instance_ids}
+
+
 def load_test_specs(dataset: str, split: str, instance_ids: Sequence[str]) -> dict[str, TestSpec]:
     rows = load_swebench_dataset(dataset, split, list(instance_ids))
     specs = {row['instance_id']: make_test_spec(dict(row)) for row in rows}
@@ -162,21 +231,39 @@ def load_test_specs(dataset: str, split: str, instance_ids: Sequence[str]) -> di
     return specs
 
 
-async def grade_instances(
+async def grade_on(
+    backend: Literal['modal', 'daytona'],
     tasks: Sequence[TaskRecord],
-    specs: dict[str, TestSpec],
+    graders: dict[str, GradeOne],
     run_dir: Path,
     save: Callable[[TaskRecord, Outcome], GradeRecord],
 ) -> list[GradeRecord]:
-    app = await modal.App.lookup.aio(GRADE_APP, create_if_missing=True)
+    """Grade the tasks in sandboxes of this backend."""
+    if backend == 'modal':
+        app = await modal.App.lookup.aio(GRADE_APP, create_if_missing=True)
+        return await grade_instances(modal_starter(app), tasks, graders, run_dir, save)
+    root = AsyncDaytona()
+    try:
+        return await grade_instances(daytona_starter(root), tasks, graders, run_dir, save)
+    finally:
+        await root.close()
+
+
+async def grade_instances(
+    start: StartSandbox,
+    tasks: Sequence[TaskRecord],
+    graders: dict[str, GradeOne],
+    run_dir: Path,
+    save: Callable[[TaskRecord, Outcome], GradeRecord],
+) -> list[GradeRecord]:
     limiter = anyio.CapacityLimiter(GRADE_WORKERS)
     records: list[GradeRecord] = []
     with tqdm(total=len(tasks), desc='grading', unit='instance') as bar:
 
-        async def grade_one(task: TaskRecord) -> None:
+        async def run_one(task: TaskRecord) -> None:
             async with limiter:
                 out_dir = run_dir / 'grading' / task.instance_id
-                outcome = await timed_grade(app, task, specs[task.instance_id], out_dir)
+                outcome = await timed_grade(graders[task.instance_id], start, task, out_dir)
             record = save(task, outcome)
             note = f' ({record.note})' if record.note else ''
             logger.info(f'{task.instance_id}: {record.status}{note}')
@@ -185,55 +272,48 @@ async def grade_instances(
 
         async with anyio.create_task_group() as group:
             for task in tasks:
-                group.start_soon(grade_one, task)
+                group.start_soon(run_one, task)
     return records
 
 
-async def timed_grade(app: modal.App, task: TaskRecord, spec: TestSpec, out_dir: Path) -> Outcome:
+async def timed_grade(
+    grade_one: GradeOne, start: StartSandbox, task: TaskRecord, out_dir: Path
+) -> Outcome:
     """Grade one instance; a failure becomes an `error` grade (regraded later), not a crash."""
-    start = time.monotonic()
+    began = time.monotonic()
     try:
-        status, note = await grade_instance(app, task, spec, out_dir)
+        status, note = await grade_one(start, task, out_dir)
     except Exception as e:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / 'error.txt').write_text(traceback.format_exc())
         status, note = 'error', f'{type(e).__name__}: {e} (see error.txt)'
-    return Outcome(status, note, round(time.monotonic() - start, 1))
+    return Outcome(status, note, round(time.monotonic() - began, 1))
 
 
 async def grade_instance(
-    app: modal.App, task: TaskRecord, spec: TestSpec, out_dir: Path
+    start: StartSandbox, task: TaskRecord, out_dir: Path, spec: TestSpec
 ) -> tuple[GradeStatus, str | None]:
-    """swebench 5's Docker `run_instance`, step by step, in a Modal sandbox."""
+    """swebench 5's Docker `run_instance`, step by step, in a sandbox."""
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / 'patch.diff').write_text(task.patch)
     (out_dir / 'eval.sh').write_text(spec.eval_script)
-    sandbox = await modal.Sandbox.create.aio(
-        app=app,
-        image=modal.Image.from_registry(spec.image),
-        cpu=GRADE_SANDBOX.cpu,
-        memory=GRADE_SANDBOX.memory_mib,
-        timeout=int(GRADE_SANDBOX.runtime_timeout_seconds),
-        workdir=CONTAINER_WORKDIR,
-        tags={'vtc_grade': task.run_id, 'vtc_instance': task.instance_id},
-    )
-    log: list[str] = [f'sandbox {sandbox.object_id}, image {spec.image}']
+    sandbox = await start(task, spec.image, CONTAINER_WORKDIR)
+    log: list[str] = [f'sandbox {sandbox.name}, image {spec.image}']
     try:
         if not await apply_patch(sandbox, task.patch, log):
             return 'unresolved', 'patch did not apply (see run_instance.log)'
-        log.append('git diff before tests:\n' + (await shell(sandbox, GIT_DIFF))[1])
-        await sandbox.filesystem.write_text.aio(spec.eval_script, EVAL_SCRIPT)
-        code, output = await shell(
-            sandbox,
+        log.append('git diff before tests:\n' + (await sandbox.shell(GIT_DIFF))[1])
+        await sandbox.write_bytes(spec.eval_script.encode(), EVAL_SCRIPT)
+        code, output = await sandbox.shell(
             f'timeout {TEST_TIMEOUT_SECONDS} /bin/bash {EVAL_SCRIPT}',
             timeout=TEST_TIMEOUT_SECONDS + 300,
         )
-        log.append('git diff after tests:\n' + (await shell(sandbox, GIT_DIFF))[1])
+        log.append('git diff after tests:\n' + (await sandbox.shell(GIT_DIFF))[1])
     finally:
-        await sandbox.terminate.aio()
+        await sandbox.terminate()
         (out_dir / 'run_instance.log').write_text('\n\n'.join(log) + '\n')
     test_output = out_dir / 'test_output.txt'
-    # -1: Modal's exec deadline, if `timeout` itself failed to stop the tests.
+    # -1: the sandbox's own exec deadline, if `timeout` itself failed to stop the tests.
     if code in (TIMEOUT_EXIT_CODE, -1):
         # The line Docker's run_instance appends, which swebench's log classifier recognizes.
         test_output.write_text(
@@ -251,31 +331,170 @@ async def grade_instance(
     return status_from_report(report[task.instance_id])
 
 
-async def apply_patch(sandbox: modal.Sandbox, patch: str, log: list[str]) -> bool:
+async def grade_rebench_instance(
+    start: StartSandbox, task: TaskRecord, out_dir: Path, rebench: SweRebenchTask
+) -> tuple[GradeStatus, str | None]:
+    """A SWE-rebench V2.1 task's own Harbor verifier: the model's patch applied in the task's
+    working directory (swebench's commands), tests/ uploaded to /tests, `bash /tests/test.sh`,
+    which applies the test patch, runs the tests and grades them into /logs/verifier/."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / 'patch.diff').write_text(task.patch)
+    sandbox = await start(task, rebench.docker_image, rebench.workdir)
+    log: list[str] = [f'sandbox {sandbox.name}, image {rebench.docker_image}']
+    try:
+        if not await apply_patch(sandbox, task.patch, log):
+            return 'unresolved', 'patch did not apply (see run_instance.log)'
+        await sandbox.shell(f'mkdir -p {REBENCH_TESTS}')
+        for path in sorted(rebench.tests_dir.iterdir()):
+            await sandbox.write_bytes(path.read_bytes(), f'{REBENCH_TESTS}/{path.name}')
+        timeout = int(rebench.verifier_timeout_seconds)
+        code, output = await sandbox.shell(f'bash {REBENCH_TESTS}/test.sh', timeout=timeout)
+        verifier = {
+            name: (await sandbox.shell(f'cat {REBENCH_VERIFIER}/{name}'))
+            for name in ('reward.txt', 'report.json', 'test_output.log')
+        }
+    finally:
+        await sandbox.terminate()
+        (out_dir / 'run_instance.log').write_text('\n\n'.join(log) + '\n')
+    (out_dir / 'test_sh_output.txt').write_text(output)
+    for name, (read, text) in verifier.items():
+        if read == 0:
+            (out_dir / name).write_text(text)
+    return rebench_status(code, output, verifier['reward.txt'], timeout)
+
+
+def rebench_status(
+    code: int, output: str, reward: tuple[int, str], timeout: int
+) -> tuple[GradeStatus, str | None]:
+    """The grade from a Harbor verifier run: test.sh's own output and its reward file."""
+    if code == -1:
+        return 'unresolved', f'verifier ran past {timeout} s'
+    if 'GRADER_PYTHON_UNAVAILABLE' in output:
+        return 'error', 'the image has no Python >= 3.8 for grade.py'
+    if 'TEST_PATCH_APPLY_FAILED' in output:
+        # Harbor scores it 0: the model's patch conflicts with the test patch.
+        return 'unresolved', 'test patch did not apply over the model patch'
+    read, text = reward
+    if read != 0 or text.strip() not in ('0', '1'):
+        return 'error', f'no reward written (test.sh exit {code})'
+    if text.strip() == '1':
+        return 'resolved', None
+    return 'unresolved', next((ln for ln in output.splitlines() if ln.startswith('F2P ')), None)
+
+
+async def apply_patch(sandbox: GradeSandbox, patch: str, log: list[str]) -> bool:
     """swebench's patch commands in order, from a clean tree each time; the last check catches a
     patch left fully applied by a command that still failed."""
-    await sandbox.filesystem.write_text.aio(patch, CONTAINER_PATCH_FILE)
+    await sandbox.write_bytes(patch.encode(), CONTAINER_PATCH_FILE)
     for attempt, command in enumerate(GIT_APPLY_CMDS):
         if attempt:
-            await shell(sandbox, 'git checkout -- . ; git clean -fd')
-        code, output = await shell(sandbox, f'{command} {CONTAINER_PATCH_FILE}')
+            await sandbox.shell('git checkout -- . ; git clean -fd')
+        code, output = await sandbox.shell(f'{command} {CONTAINER_PATCH_FILE}')
         log.append(f'$ {command} (exit {code})\n{output}')
         if code == 0:
             return True
-    code, output = await shell(sandbox, f'git apply --check --reverse {CONTAINER_PATCH_FILE}')
+    code, output = await sandbox.shell(f'git apply --check --reverse {CONTAINER_PATCH_FILE}')
     log.append(f'$ git apply --check --reverse (exit {code})\n{output}')
     return code == 0
 
 
-async def shell(
-    sandbox: modal.Sandbox, command: str, timeout: int | None = None
-) -> tuple[int, str]:
-    """Exit code and combined output, as Docker's exec_run gives them."""
-    process = await sandbox.exec.aio(
-        'bash', '-c', f'( {command} ) 2>&1', timeout=timeout, workdir=CONTAINER_WORKDIR
-    )
-    output = await process.stdout.read.aio()
-    return await process.wait.aio(), output
+def modal_starter(app: modal.App) -> StartSandbox:
+    async def start(task: TaskRecord, image: str, workdir: str) -> GradeSandbox:
+        sandbox = await modal.Sandbox.create.aio(
+            app=app,
+            image=modal.Image.from_registry(image),
+            cpu=GRADE_SANDBOX.cpu,
+            memory=GRADE_SANDBOX.memory_mib,
+            timeout=int(GRADE_SANDBOX.runtime_timeout_seconds),
+            workdir=workdir,
+            tags={'vtc_grade': task.run_id, 'vtc_instance': task.instance_id},
+        )
+        return ModalGradeSandbox(sandbox, workdir)
+
+    return start
+
+
+@dataclass(frozen=True, slots=True)
+class ModalGradeSandbox(GradeSandbox):
+    sandbox: modal.Sandbox
+    workdir: str
+
+    @property
+    def name(self) -> str:
+        return f'modal {self.sandbox.object_id}'
+
+    async def shell(self, command: str, timeout: int | None = None) -> tuple[int, str]:
+        process = await self.sandbox.exec.aio(
+            'bash', '-c', f'( {command} ) 2>&1', timeout=timeout, workdir=self.workdir
+        )
+        output = await process.stdout.read.aio()
+        return await process.wait.aio(), output
+
+    async def write_bytes(self, data: bytes, path: str) -> None:
+        await self.sandbox.filesystem.write_bytes.aio(data, path)
+
+    async def terminate(self) -> None:
+        await self.sandbox.terminate.aio()
+
+
+def daytona_starter(root: AsyncDaytona) -> StartSandbox:
+    async def start(task: TaskRecord, image: str, workdir: str) -> GradeSandbox:
+        params = CreateSandboxFromImageParams(
+            image=registry_reference(image),
+            resources=Resources(
+                cpu=DAYTONA_GRADE_CPU, memory=DAYTONA_GRADE_MEMORY_GIB, disk=DAYTONA_GRADE_DISK_GIB
+            ),
+            labels={'vtc_grade': task.run_id, 'vtc_instance': task.instance_id},
+            network_block_all=False,
+            ttl_minutes=math.ceil(GRADE_SANDBOX.runtime_timeout_seconds / 60),
+            ephemeral=True,  # deleted as soon as it stops
+            auto_stop_interval=0,
+        )
+        sandbox = await root.v0.create(params, timeout=daytona_sandbox.SANDBOX_CREATE_SECONDS)
+        return DaytonaGradeSandbox(root, sandbox, workdir)
+
+    return start
+
+
+def registry_reference(image: str) -> str:
+    """A Docker Hub name as a fully qualified reference, the form the agent's Daytona sandboxes
+    use, so Daytona reuses the snapshot it built for the run."""
+    first = image.split('/', 1)[0]
+    qualified = '.' in first or ':' in first or first == 'localhost'
+    return image if qualified else f'docker.io/{image}'
+
+
+@dataclass(frozen=True, slots=True)
+class DaytonaGradeSandbox(GradeSandbox):
+    root: AsyncDaytona
+    sandbox: AsyncSandbox
+    workdir: str
+
+    @property
+    def name(self) -> str:
+        return f'daytona {self.sandbox.id}'
+
+    async def shell(self, command: str, timeout: int | None = None) -> tuple[int, str]:
+        try:
+            response = await self.sandbox.process.exec(
+                f'bash -c {shlex.quote(f"( {command} ) 2>&1")}',
+                cwd=self.workdir,
+                timeout=timeout or DAYTONA_COMMAND_SECONDS,
+            )
+        except DaytonaProcessExecutionTimeoutError:
+            # Only the command's own deadline: a connection or queue timeout must stay an error
+            # (regraded), not read as tests that timed out.
+            return -1, ''
+        return response.exit_code, response.result
+
+    async def write_bytes(self, data: bytes, path: str) -> None:
+        await self.sandbox.fs.upload_file(data, path)
+
+    async def terminate(self) -> None:
+        try:
+            await self.root.v0.delete(self.sandbox, wait=True)
+        except DaytonaNotFoundError:
+            pass  # already gone (its TTL)
 
 
 def status_from_report(entry: dict[str, object]) -> tuple[GradeStatus, str | None]:
@@ -292,7 +511,7 @@ def status_from_report(entry: dict[str, object]) -> tuple[GradeStatus, str | Non
 
 
 def grade_record(
-    task: TaskRecord, outcome: Outcome, run_dir: Path, git_sha: str, git_dirty: bool
+    task: TaskRecord, outcome: Outcome, run_dir: Path, git_sha: str, git_dirty: bool, harness: str
 ) -> GradeRecord:
     report = run_dir / 'grading' / task.instance_id / 'report.json'
     return GradeRecord(
@@ -300,7 +519,7 @@ def grade_record(
         instance_id=task.instance_id,
         status=outcome.status,
         resolved=outcome.status == 'resolved',
-        harness=HARNESS,
+        harness=harness,
         git_sha=git_sha,
         git_dirty=git_dirty,
         note=outcome.note,
@@ -316,8 +535,20 @@ def read_records[R: BaseModel](cls: type[R], directory: Path) -> dict[str, R]:
     return {getattr(r, 'instance_id'): r for r in records}
 
 
+def grade_usd(backend: Literal['modal', 'daytona'], seconds: float) -> float:
+    """List-price estimate for one grading sandbox over this wall time."""
+    if backend == 'daytona':
+        return daytona_sandbox.sandbox_usd(
+            DAYTONA_GRADE_CPU, DAYTONA_GRADE_MEMORY_GIB, DAYTONA_GRADE_DISK_GIB, seconds
+        )
+    return sandbox_usd(GRADE_SANDBOX, seconds)
+
+
 def log_grade_summary(
-    subset: TaskSubset, tasks: dict[str, TaskRecord], grades: dict[str, GradeRecord]
+    subset: TaskSubset,
+    tasks: dict[str, TaskRecord],
+    grades: dict[str, GradeRecord],
+    backend: Literal['modal', 'daytona'],
 ) -> None:
     counts: dict[str, int] = {}
     for g in grades.values():
@@ -333,6 +564,6 @@ def log_grade_summary(
     logger.info(
         f'resolved {resolved} of {graded} graded ({len(subset.instance_ids)} in the subset); '
         f'statuses {counts}; unresolved by context overflow {overflow}; sandboxes '
-        f'{seconds:.0f} s, estimated ${sandbox_usd(GRADE_SANDBOX, seconds):.2f} '
+        f'{seconds:.0f} s, estimated ${grade_usd(backend, seconds):.2f} '
         '(wall time; not from a bill)'
     )

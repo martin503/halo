@@ -1,0 +1,27 @@
+[task]
+name = "ibragim-badertdinov/0b01001001__spectree-64"
+authors = [{ name = "Nebius AI R&D", email = "ibragim-bad@nebius.com" }]
+
+[metadata]
+author_name = "Nebius AI R&D"
+author_email = "ibragim-bad@nebius.com"
+category = "debugging"
+tags = ["swe-rebench", "swe-rebench-v2.1", "python", "swe-rebench-v1"]
+repo = "0b01001001/spectree"
+language = "python"
+log_parser = "parse_log_pytest"
+quality_flags = []
+
+[verifier]
+timeout_sec = 2400
+
+[agent]
+timeout_sec = 3000
+
+[environment]
+build_timeout_sec = 1800.0
+cpus = 6
+memory_mb = 24576
+storage_mb = 32768
+workdir = "/spectree"
+docker_image = "docker.io/swerebenchv2/0b01001001-spectree:64-a091fab@sha256:be06b21afc57a57442c3904e23f48efa077b347389068ae188dce0d8abe41cf3"

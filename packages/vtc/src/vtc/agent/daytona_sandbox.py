@@ -96,6 +96,9 @@ class DaytonaEnvironment:
                 timeout=seconds,
             )
         except DaytonaTimeoutError:
+            # TODO: DaytonaTimeoutError also covers connection and queue timeouts, which then
+            # read as the command timing out; catch DaytonaProcessExecutionTimeoutError, as
+            # vtc grade does.
             # SWE-ReX's own message, so a timeout reads the same as on Modal.
             output = failed_observation(f'Timeout ({seconds}s) exceeded while running command')
         else:

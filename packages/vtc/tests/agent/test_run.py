@@ -139,3 +139,51 @@ def test_bash_with_env_adds_variables_and_keeps_the_command_whole() -> None:
         '-c',
         command,
     ]
+
+
+def _rebench_instance() -> dict[str, str]:
+    return {
+        'instance_id': '0b01001001__spectree-64',
+        'problem_statement': 'issue',
+        'docker_image': 'docker.io/swerebenchv2/0b01001001-spectree@sha256:be06',
+        'workdir': '/spectree',
+    }
+
+
+def test_rebench_instance_config_moves_cwd_and_prompt_to_the_task_workdir() -> None:
+    mini = build_mini_config(
+        load_yaml_model(RunConfig, ROOT / 'configs/runs/baseline-l0-paid.yaml'), 1
+    )
+    own = instance_config(mini, MODAL, {}, _rebench_instance())
+    template = own['agent']['instance_template']
+    result = {
+        'cwd': own['environment']['cwd'],
+        'names_workdir': 'files in /spectree (this is the working directory' in template,
+        'testbed_left': '/testbed' in template,
+        'shared_untouched': mini['agent']['instance_template'].count('/testbed'),
+    }
+    assert result == {
+        'cwd': '/spectree',
+        'names_workdir': True,
+        'testbed_left': False,
+        'shared_untouched': 1,
+    }
+
+
+def test_swebench_instance_config_keeps_agent_and_cwd() -> None:
+    mini = build_mini_config(
+        load_yaml_model(RunConfig, ROOT / 'configs/runs/baseline-l0-paid.yaml'), 1
+    )
+    own = instance_config(mini, MODAL, {}, {'instance_id': 'django__django-11119'})
+    assert (own['agent'], own['environment']['cwd']) == (mini['agent'], '/testbed')
+
+
+def test_swe_rebench_subset_needs_a_revision() -> None:
+    with pytest.raises(ValueError, match='pinned revision'):
+        TaskSubset(
+            id='x',
+            dataset='ibragim-bad/SWE-rebench-V2.1-harbor',
+            split='train',
+            selection='x',
+            instance_ids=['a'],
+        )

@@ -1,0 +1,14 @@
+{
+ "FAIL_TO_PASS": [
+  "tests/test_utils.py::test_query_field_description_in_generated_spec"
+ ],
+ "PASS_TO_PASS": [
+  "tests/test_utils.py::test_comments",
+  "tests/test_utils.py::test_has_model",
+  "tests/test_utils.py::test_parse_code",
+  "tests/test_utils.py::test_parse_name",
+  "tests/test_utils.py::test_parse_params",
+  "tests/test_utils.py::test_parse_request",
+  "tests/test_utils.py::test_parse_resp"
+ ]
+}

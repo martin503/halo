@@ -1,0 +1,1 @@
+`0b01001001__spectree-64/`: one task directory of `ibragim-bad/SWE-rebench-V2.1-harbor` (Hugging Face, CC-BY-4.0, SWE-rebench V2, Badertdinov et al. 2026), without `solution/`. Used by `tests/tasks/test_swe_rebench.py` to parse a real task offline.
