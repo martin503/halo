@@ -13,13 +13,17 @@ import time
 import torch
 from liger_kernel.transformers.swiglu import LigerExperts
 from transformers import AutoModelForCausalLM
+from transformers.loss.loss_utils import ForCausalLMLoss
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 from halo.distributed.expert_parallel.config import EPConfig
 from halo.distributed.expert_parallel.parallelize import apply_ep_layers
 from halo.model_loading.liger.family_specs import LIGER_FAMILY_SPECS
+from halo.model_loading.model_preparation import apply_family_patches
+from halo.models.head_transform import resolve_head_transform_spec
 from tests.common.ep_reference import compare_grad, ep_layers
 from tests.common.harness import gpu_test_main, record_check
+from tests.common.inkling2 import TINY_INKLING2_LOOP_TEXT, spread_logits_to_the_softcap
 from tests.common.liger_appliers import liger_applier
 from tests.common.models import (
     TINY_COHERE2_MOE_CONFIG,
@@ -59,10 +63,12 @@ GRAD_COS_MIN = 0.99
 NATIVE_SPECS = [spec for spec in LIGER_FAMILY_SPECS if spec.modeling_module]
 
 # Buildable from a tiny config in this repo. Cohere2 MoE carries a `logit_scale`; GLM-4.7-Flash's and Nemotron-H's FLCE
-# defaults are what production relies on for long-context runs.
+# defaults are what production relies on for long-context runs; Inkling-2-Mini softcaps its fp32 logits, and its labels
+# span the whole vocabulary, so its head keeps every row.
 FUSED_HEAD_FAMILIES = {
     "cohere2_moe": TINY_COHERE2_MOE_CONFIG,
     "glm4_moe_lite": TINY_GLM4_MOE_LITE_CONFIG,
+    "inkling2_loop_text": {**TINY_INKLING2_LOOP_TEXT, "unpadded_vocab_size": TINY_INKLING2_LOOP_TEXT["vocab_size"]},
     "nemotron_h": TINY_NEMOTRON_H_CONFIG,
 }
 
@@ -374,15 +380,32 @@ def _check_rope(spec, device) -> None:
     assert not failing, f"rope residuals {failing} exceed {TOL_BF16:.2e}"
 
 
+def _uncapped_loss(model, input_ids, labels) -> float:
+    with torch.no_grad():
+        logits = model.lm_head(model.model(input_ids=input_ids).last_hidden_state).float()
+        return ForCausalLMLoss(logits, labels, vocab_size=logits.shape[-1]).item()
+
+
 def _check_fused_head(model_type, tiny_config, device) -> None:
     config = CONFIG_MAPPING[model_type](**{**tiny_config, "attn_implementation": "eager"})
+    apply_family_patches(config, "eager")
     torch.manual_seed(SEED)
-    reference = AutoModelForCausalLM.from_config(config).to(device=device, dtype=torch.bfloat16)
+    reference = AutoModelForCausalLM.from_config(config)
+    softcap = resolve_head_transform_spec(type(reference)).transform(config).softcap
+    if softcap is not None:
+        spread_logits_to_the_softcap(reference)
+    reference = reference.to(device=device, dtype=torch.bfloat16)
     reference.train()
 
     input_ids = torch.randint(0, config.vocab_size, (BATCH, SEQ), device=device)
     labels = input_ids.clone()
     reference_output = reference(input_ids=input_ids, labels=labels)
+    if softcap is not None:
+        uncapped = _uncapped_loss(reference, input_ids, labels)
+        log(f"  {model_type}: loss {reference_output.loss.item():.4f} under the softcap, {uncapped:.4f} without")
+        assert abs(uncapped - reference_output.loss.item()) > LOSS_ATOL, (
+            "a fused loss that dropped the softcap would pass"
+        )
     reference_output.loss.backward()
     reference_grads = {name: p.grad.detach().clone() for name, p in reference.named_parameters() if p.grad is not None}
 

@@ -68,6 +68,10 @@ UNDECLARABLE_NORMS = {
 # family computes.
 CANONICAL_GLU_ATTRIBUTES = {"down_proj", "act_fn", "gate_proj", "up_proj"}
 
+# The head attribute that applies each `HeadTransform` field between `lm_head` and the loss, which the fused loss
+# reproduces only when the field is declared.
+HEAD_TRANSFORM_ATTRIBUTES = {"logit_scale": "logit_scale", "softcap": "logit_softcap"}
+
 
 def _roster_model_types() -> set[str]:
     return set(moe_model_types())
@@ -348,7 +352,9 @@ def _declared_head_attributes(spec, head_class_name: str) -> set[str]:
     """Specs resolve by class name, so a bare class of that name stands in for the native or remote head."""
     head_class = type(head_class_name, (), {})
     transform = resolve_head_transform_spec(head_class).transform(CONFIG_MAPPING[spec.model_types[0]]())
-    return {"logit_scale"} if transform.logit_scale is not None else set()
+    return {
+        attribute for field, attribute in HEAD_TRANSFORM_ATTRIBUTES.items() if getattr(transform, field) is not None
+    }
 
 
 def test_declared_heads_do_nothing_the_fused_loss_would_drop(subtests):
@@ -426,6 +432,16 @@ def test_the_head_check_rejects_inklings_rescaled_head():
     assert not any(spec.causal_lm for spec in LIGER_FAMILY_SPECS if "inkling_text" in spec.model_types)
 
 
+def test_the_head_check_sees_inkling2s_softcap():
+    """Anti-vacuity: only the declared softcap admits this module, so an undeclared one would fail the check."""
+    for module_path, name in (
+        ("transformers.models.inkling2.modeling_inkling2", "Inkling2ForConditionalGeneration"),
+        ("transformers.models.inkling2_loop.modeling_inkling2_loop", "Inkling2LoopForConditionalGeneration"),
+    ):
+        cls = getattr(importlib.import_module(module_path), name)
+        assert _attributes_between_head_and_loss(_forward_ast(cls), name) == {HEAD_TRANSFORM_ATTRIBUTES["softcap"]}
+
+
 def test_the_fused_head_reproduces_the_family_head_bit_for_bit():
     """``skip_logits=False`` needs no Triton and shares the fused branch's wiring, so any drift shows as a non-zero
     delta. Subprocess: installing the forward rebinds the upstream classes for the rest of the process."""
@@ -434,6 +450,7 @@ import inspect, sys, torch
 from transformers import AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
+from tests.common.inkling2 import TINY_INKLING2_LOOP_TEXT, TINY_INKLING2_TEXT
 from tests.common.liger_appliers import liger_applier
 from tests.common.models import (
     TINY_COHERE2_MOE_CONFIG,
@@ -446,6 +463,9 @@ failures = []
 for model_type, tiny in (
     ("cohere2_moe", TINY_COHERE2_MOE_CONFIG),
     ("glm4_moe_lite", TINY_GLM4_MOE_LITE_CONFIG),
+    # Labels span the whole vocabulary, so the head keeps every row.
+    ("inkling2_text", {**TINY_INKLING2_TEXT, "unpadded_vocab_size": TINY_INKLING2_TEXT["vocab_size"]}),
+    ("inkling2_loop_text", {**TINY_INKLING2_LOOP_TEXT, "unpadded_vocab_size": TINY_INKLING2_LOOP_TEXT["vocab_size"]}),
     ("nemotron_h", TINY_NEMOTRON_H_CONFIG),
     ("qwen4_exp_text", TINY_QWEN4_EXP_CONFIG),
 ):

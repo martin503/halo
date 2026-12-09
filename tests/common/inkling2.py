@@ -80,6 +80,14 @@ def excite_messages(model) -> None:
                 param.normal_(std=0.2)
 
 
+def spread_logits_to_the_softcap(model) -> None:
+    """Redraw the head so its logits spread as wide as the final softcap: the tiny init keeps them far inside it, where
+    dropping the cap barely moves the loss."""
+    softcap = model.config.get_text_config().final_logit_softcapping
+    with torch.no_grad():
+        model.lm_head.weight.normal_(std=softcap / model.lm_head.in_features**0.5)
+
+
 def tiny_inkling2_config() -> Inkling2Config:
     return Inkling2Config(text_config=dict(TINY_INKLING2_TEXT), vision_config=dict(TINY_INKLING2_VISION))
 

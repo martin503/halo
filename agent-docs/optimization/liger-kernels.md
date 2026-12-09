@@ -43,7 +43,7 @@ and a dash is left unfused, with the reason.
 | Nemotron-H | `nemotron_h` (the `nemotron_h_omni` composite resolves here) | ✅ torch's fused `F.rms_norm` in the Gemma casting mode (`rms_norm_kernel="native"`); not `NemotronHRMSNormGated`, grouped per Mamba group | — no gate half on the experts or `NemotronHMLP` | — its attention takes no rotary | ✅ | ✅ **default**, text-only; [forced off under the composite](#fused-loss-under-a-multimodal-wrapper) |
 | GLM-5.3-Flash | `glm5_next`, `glm5_next_text` | ✅ the two plain norms **+ the GDN gated norm** (fla) | — clamped at `swiglu_limit` | — NoPE text tower | ✅ | — no `*ForCausalLM`; the `*ForConditionalGeneration` head adds the router aux loss after the projection |
 | Inkling | `inkling_text`, `inkling_mm_model` | ✅ | — trained `global_scale` on the MLP output | — no rotary (learned relative bias) | ✅ | — head divides by `logits_mup_width_multiplier` and truncates to `unpadded_vocab_size` |
-| Inkling 2, Inkling-2-Mini | `inkling2_text`, `inkling2`, `inkling2_loop_text`, `inkling2_loop` | ✅ torch's fused `F.rms_norm` in the Gemma casting mode (`rms_norm_kernel="native"`); not the weightless `Inkling2UnweightedRMSNorm` | — softcapped SwiGLU (`Inkling2SoftcappedSwiGLU`) | — no rotary (learned relative logits) | ✅ | — head softcaps the logits at `final_logit_softcapping` and truncates to `unpadded_vocab_size` |
+| Inkling 2, Inkling-2-Mini | `inkling2_text`, `inkling2`, `inkling2_loop_text`, `inkling2_loop` | ✅ torch's fused `F.rms_norm` in the Gemma casting mode (`rms_norm_kernel="native"`); not the weightless `Inkling2UnweightedRMSNorm` | — softcapped SwiGLU (`Inkling2SoftcappedSwiGLU`) | — no rotary (learned relative logits) | ✅ | ✅ text and image rows (the spec lists the wrappers); the head's softcap runs in Liger's kernel |
 | LFM-2 / LFM-2 MoE | `lfm2`, `lfm2_moe` | ✅ | — `w1`/`w3`/`w2`, no `act_fn` | ✅ **the only family whose rotary is Liger's** | ✅ | ✅ text-only; [forced off under `lfm2_vl`](#fused-loss-under-a-multimodal-wrapper) |
 | Cohere 2 / Cohere 2 MoE | `cohere2`, `cohere2_moe` | — dense: a mean-subtracting `LayerNorm` with no bias parameter; ✅ MoE `Cohere2MoeRMSNorm`, the live class when `rms_norm_eps` is set (`null` builds the LayerNorm) | ✅ | — GPT-J interleaved, on the sliding and `force_rope` layers | ✅ | ✅ text-only (`logit_scale` folded onto the hidden states); [forced off under `cohere2_vision`](#fused-loss-under-a-multimodal-wrapper) |
 | Step-3.7 Flash | `step3p7`, `step3p5` | ✅ Gemma-style (`offset=1.0`, fp32 weight) | — clamps the activated gate | — partial rotary + llama3 scaling | ✅ | — no `*ForCausalLM`; the `*ForConditionalGeneration` head is the only one |
@@ -104,12 +104,14 @@ application that still leaves `torch.nn.LayerNorm` rebound raises. No Halo spec 
 
 One fused head serves the roster. Every family declaring a fused loss installs the same forward
 (`halo/model_loading/liger/cross_entropy.py`), which applies the head transform the family's `HeadTransformSpec`
-declares ([Adding a Model](../models/adding-a-model.md#declare-the-head-transform)): a logit scale (Cohere's
-`logit_scale`) folds onto the hidden states. It refuses the shapes it cannot reproduce: a softcap or a vocabulary
-cut, an `lm_head` bias, and `output_router_logits` on a family whose head adds the router aux loss *after* the
-projection the fused loss replaces (DeepSeek-V4, Laguna and Qwen3.8-Flash-Next, which declare `router_aux_loss_in_head`).
-A head that casts its logits to fp32 (Nemotron-H, declared `fp32_logits`) keeps the cast on a forward with no labels, so
-a log-softmax over them runs in the dtype it does unfused.
+declares ([Adding a Model](../models/adding-a-model.md#declare-the-head-transform)). A logit scale (Cohere's
+`logit_scale`) folds onto the hidden states, and a vocabulary cut slices the rows off `lm_head.weight`. A softcap
+(Inkling 2's) runs inside Liger's cross-entropy kernel, which casts each logit chunk to fp32 before capping it. The
+forward refuses an `lm_head` bias, and `output_router_logits` on a family whose head adds the router aux loss *after*
+the projection the fused loss replaces (DeepSeek-V4, Laguna and Qwen3.8-Flash-Next, which declare
+`router_aux_loss_in_head`). A head that casts its logits to fp32 (Nemotron-H and Inkling 2, declared `fp32_logits`)
+keeps the cast on a forward with no labels, before any softcap. A log-softmax over those logits then runs on the values
+the unfused head returns.
 
 There the term would silently leave the objective, so use `moe_balancing: bias_update`, or
 `bias_update_transient` on Qwen3.8-Flash-Next, which has no bias slot. A head that only
@@ -127,7 +129,8 @@ and scores the loss itself, so the fused path never runs there either.
 A fused loss there would report as applied while the logits plane materializes anyway, and trade away the
 CE kernel that does reach the decoder. The dispatch therefore forces `fused_linear_cross_entropy` off
 whenever it resolved through the text config, warning if the config requested it, and keeps `cross_entropy`
-on.
+on. Inkling 2's specs list the wrappers themselves (`inkling2`, `inkling2_loop`) with their `*ForConditionalGeneration`
+classes, so the dispatch resolves them directly and the fused loss runs on image rows.
 
 RMSNorm, the fused GLU, RoPE and CE all reach the decoder as usual. For the fused head, train a text-only
 checkpoint (`model_type` = the text tower's), or load a wrapper checkpoint that admits it text-only
@@ -314,9 +317,9 @@ Liger's cross-entropy kernel writes into its input: the gradient on a training s
 no gradient is needed ([Liger-Kernel#1594](https://github.com/linkedin/Liger-Kernel/issues/1594)). transformers' loss
 calls `logits.float()` first, so bf16 logits hand the kernel a copy and fp32 logits hand it the model's own tensor.
 
-So on a training step under Liger with a forward that returns fp32 logits, such as the
-[Nemotron-H composite](../models/nemotron-h.md#images), the logged `mean_token_accuracy` and `entropy` are not
-meaningful. Eval metrics that mask label -100, the loss and the gradients are right, while a `compute_metrics` reading
+So on a training step under Liger with a forward that returns fp32 logits, such as Inkling 2's or the
+[Nemotron-H composite](../models/nemotron-h.md#images)'s, the logged `mean_token_accuracy` and `entropy` are not
+meaningful. Under the fused loss the accuracy comes from Liger's kernel, and no entropy is logged, since no logits exist. Eval metrics that mask label -100, the loss and the gradients are right, while a `compute_metrics` reading
 logits at ignored positions sees zeros in eval too.
 
 ## EP / CP / TP / PP behavior
