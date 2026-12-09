@@ -40,8 +40,8 @@ class TaskRecord(BaseModel):
     wall_seconds: float
     error: str | None  # an infrastructure failure (not an agent outcome); the task is rerun
     trajectory: str  # path relative to the run directory
-    # Modal sandboxes still running when the instance ended, terminated by tag (normally 1).
-    # None in records written before 2026-12-06's leak fix.
+    # Sandboxes still running when the instance ended, stopped by tag or label: normally 1 on
+    # Modal, 0 on Daytona (whose environment deletes its own). None before 2026-12-06's leak fix.
     sandboxes_terminated: int | None = None
 
 

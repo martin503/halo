@@ -22,7 +22,9 @@ from minisweagent.utils.serialize import recursive_merge
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tqdm import tqdm
 
-from vtc.agent.proxy import route_swerex_through_proxy
+from vtc.agent import daytona_sandbox
+from vtc.agent.daytona_sandbox import DaytonaEnvironment, delete_labeled_sandboxes
+from vtc.agent.proxy import route_daytona_through_proxy, route_swerex_through_proxy
 from vtc.agent.records import TaskRecord, usage_fields
 from vtc.render.tokens import ReasoningEffort
 
@@ -33,6 +35,8 @@ SANDBOX_USD_PER_CORE_SECOND = 0.00003942
 SANDBOX_USD_PER_GIB_SECOND = 0.00000667
 SWEREX_APP = 'swe-rex'  # the Modal app SWE-ReX 1.4.0 creates every sandbox in
 OFFLINE_ENVIRONMENT = 'vtc.agent.sandbox.OfflineModalEnvironment'
+TASK_ENV_ENVIRONMENT = 'vtc.agent.sandbox.TaskEnvModalEnvironment'
+DAYTONA_ENVIRONMENT = 'vtc.agent.daytona_sandbox.DaytonaEnvironment'
 TEXT_MODEL_CLASS = 'vtc.agent.model.InklingTinkerModel'
 
 # PLAN.md Phase 3: L0 is text mode; L1..L5 render more and more of the context.
@@ -54,12 +58,34 @@ class Prices(BaseModel):
 class Sandbox(BaseModel):
     model_config = ConfigDict(frozen=True, extra='forbid')
 
+    # Modal: SWE-ReX sandboxes. Daytona: vtc.agent.daytona_sandbox (whole CPUs and GiB; network
+    # always blocked).
+    backend: Literal['modal', 'daytona'] = 'modal'
     cpu: float = Field(gt=0)
     memory_mib: int = Field(gt=0)
+    disk_gib: int | None = Field(default=None, gt=0)  # Daytona only
     runtime_timeout_seconds: float = Field(gt=0)
     # Block the sandbox's outbound network (vtc.agent.sandbox). Off in configs that ran before
     # 2026-12-08, whose agents could and did fetch upstream releases containing the fix.
     block_network: bool = False
+    # Commands run as `bash -c` with the swebench env added to the image's environment, so the
+    # task's conda env is active. False reproduces the Modal runs before 2026-12-09, whose `sh -c`
+    # replaced the environment (system Python). Daytona always does this, so it must say True.
+    task_env: bool = False
+
+    @model_validator(mode='after')
+    def _daytona_is_sized_and_offline(self) -> 'Sandbox':
+        if self.backend == 'daytona' and (
+            self.disk_gib is None or not self.block_network or not self.task_env
+        ):
+            raise ValueError('a Daytona sandbox needs disk_gib, block_network and task_env: true')
+        if self.backend == 'modal' and self.task_env and not self.block_network:
+            raise ValueError('task_env on Modal runs only with block_network: true')
+        if self.backend == 'daytona' and (self.cpu % 1 or self.memory_mib % 1024):
+            raise ValueError('a Daytona sandbox takes whole CPUs and whole GiB of memory')
+        if self.backend == 'modal' and self.disk_gib is not None:
+            raise ValueError('disk_gib applies to Daytona sandboxes only')
+        return self
 
 
 class RunConfig(BaseModel):
@@ -163,15 +189,20 @@ def run(
         'render_config_id': config.render_config,
         'seed': seed,
     }
-    if route_swerex_through_proxy(os.environ):
-        logger.info('SWE-ReX runtime requests go through the configured proxy (trust_env)')
-    stopped = terminate_sandboxes({'vtc_run': run_id})
+    swerex_proxied = route_swerex_through_proxy(os.environ)
+    daytona_proxied = route_daytona_through_proxy(os.environ)
+    if swerex_proxied or daytona_proxied:
+        logger.info(
+            f'requests through the configured proxy: SWE-ReX {swerex_proxied}, '
+            f'Daytona {daytona_proxied}'
+        )
+    stopped = stop_sandboxes(config.sandbox, {'vtc_run': run_id})
     if stopped:
         logger.warning(f'terminated {stopped} sandboxes left running by an earlier attempt')
     try:
         records = run_instances(instances, mini_config, run_dir, common, config)
     finally:
-        stopped = terminate_sandboxes({'vtc_run': run_id})
+        stopped = stop_sandboxes(config.sandbox, {'vtc_run': run_id})
         if stopped:
             logger.warning(f'terminated {stopped} sandboxes still running at the end of the run')
     log_summary(records, config)
@@ -184,7 +215,7 @@ def run_instances(
     records: list[TaskRecord] = []
     with ThreadPoolExecutor(max_workers=config.workers) as pool:
         futures = [
-            pool.submit(run_instance, inst, mini_config, run_dir, common, config.max_tokens)
+            pool.submit(run_instance, inst, mini_config, run_dir, common, config)
             for inst in instances
         ]
         for future in tqdm(
@@ -200,7 +231,7 @@ def run_instances(
 
 
 def run_instance(
-    instance: dict, mini_config: dict, run_dir: Path, common: dict, max_tokens: int
+    instance: dict, mini_config: dict, run_dir: Path, common: dict, config: RunConfig
 ) -> TaskRecord:
     """One instance as mini-swe-agent's SWE-bench runner does it, then the sandbox is stopped.
 
@@ -210,12 +241,17 @@ def run_instance(
     trajectory = Path('trajectories') / f'{instance_id}.traj.json'
     started = time.monotonic()
     agent: DefaultAgent | None = None
+    env: Any = None
     error: str | None = None
     tags = {'vtc_run': common['run_id'], 'vtc_instance': instance_id}
     try:
         model = get_model(config=mini_config['model'])
-        env = get_sb_environment(instance_config(mini_config, tags, instance), instance)
-        assert isinstance(env, SwerexModalEnvironment), f'expected a Modal sandbox: {env}'
+        env = get_sb_environment(
+            instance_config(mini_config, config.sandbox, tags, instance), instance
+        )
+        assert isinstance(env, SwerexModalEnvironment | DaytonaEnvironment), (
+            f'expected a Modal or Daytona sandbox: {env}'
+        )
         agent = DefaultAgent(model, env, **mini_config['agent'])
         agent.run(instance['problem_statement'])
     except Exception as exc:
@@ -224,9 +260,11 @@ def run_instance(
     finally:
         # Neither mini-swe-agent nor SWE-ReX stops the sandbox: SWE-ReX 1.4.0's
         # ModalDeployment.stop() terminates it only once it has already exited, and
-        # mini-swe-agent's env.stop() hides every error. Terminating by tag also catches a
-        # sandbox whose start failed midway, before we had a handle on it.
-        sandboxes_terminated = terminate_sandboxes(tags)
+        # mini-swe-agent's env.stop() hides every error. Stopping by tag or label also catches
+        # a sandbox whose start failed midway, before we had a handle on it.
+        if isinstance(env, DaytonaEnvironment):
+            env.stop()
+        sandboxes_terminated = stop_sandboxes(config.sandbox, tags)
     data = agent.save(run_dir / trajectory, {'instance_id': instance_id}) if agent else {}
     messages = data.get('messages', [])
     info = data.get('info', {})
@@ -237,7 +275,7 @@ def run_instance(
         exit_status=info.get('exit_status') or ('Error' if error else ''),
         submitted=info.get('exit_status') == 'Submitted',
         patch=patch,
-        **usage_fields(messages, max_tokens),
+        **usage_fields(messages, config.max_tokens),
         wall_seconds=round(time.monotonic() - started, 1),
         error=error,
         trajectory=str(trajectory),
@@ -247,14 +285,30 @@ def run_instance(
     return record
 
 
-def instance_config(mini_config: dict, tags: dict[str, str], instance: dict) -> dict:
-    """The run's mini-swe-agent config with the instance's tags on its Modal sandbox."""
+def instance_config(
+    mini_config: dict, sandbox: Sandbox, tags: dict[str, str], instance: dict
+) -> dict:
+    """The run's mini-swe-agent config with the instance's tags (Modal) or labels (Daytona)."""
     config = copy.deepcopy(mini_config)
-    config['environment']['modal_sandbox_kwargs']['tags'] = tags
+    if sandbox.backend == 'daytona':
+        config['environment']['labels'] = tags
+    else:
+        config['environment']['modal_sandbox_kwargs']['tags'] = tags
     # get_sb_environment fills in the task image only for environment classes it knows by name.
-    if config['environment'].get('environment_class') == OFFLINE_ENVIRONMENT:
+    if config['environment'].get('environment_class') in (
+        OFFLINE_ENVIRONMENT,
+        TASK_ENV_ENVIRONMENT,
+        DAYTONA_ENVIRONMENT,
+    ):
         config['environment']['image'] = get_swebench_docker_image_name(instance)
     return config
+
+
+def stop_sandboxes(sandbox: Sandbox, tags: dict[str, str]) -> int:
+    """Stop every sandbox of the backend with these tags (labels); returns how many there were."""
+    if sandbox.backend == 'daytona':
+        return delete_labeled_sandboxes(tags)
+    return terminate_sandboxes(tags)
 
 
 def terminate_sandboxes(tags: dict[str, str], app_name: str = SWEREX_APP) -> int:
@@ -299,16 +353,7 @@ def finished_instances(run_dir: Path) -> set[str]:
 def build_mini_config(config: RunConfig, seed: int) -> dict[str, Any]:
     """mini-swe-agent's swebench.yaml + swebench_modal.yaml, with our model, limits and sandbox."""
     benchmarks = builtin_config_dir / 'benchmarks'
-    environment: dict[str, Any] = {
-        'runtime_timeout': config.sandbox.runtime_timeout_seconds,
-        'deployment_timeout': config.sandbox.runtime_timeout_seconds,
-        'modal_sandbox_kwargs': {
-            'cpu': config.sandbox.cpu,
-            'memory': config.sandbox.memory_mib,
-        },
-    }
-    if config.sandbox.block_network:
-        environment['environment_class'] = OFFLINE_ENVIRONMENT
+    environment = sandbox_environment(config.sandbox)
     ours = {
         'agent': {
             'step_limit': config.step_limit,
@@ -331,6 +376,30 @@ def build_mini_config(config: RunConfig, seed: int) -> dict[str, Any]:
     }
     specs = [benchmarks / 'swebench.yaml', benchmarks / 'swebench_modal.yaml']
     return recursive_merge(*(get_config_from_spec(s) for s in specs), ours)
+
+
+def sandbox_environment(sandbox: Sandbox) -> dict[str, Any]:
+    """The mini-swe-agent `environment` settings our sandbox adds to swebench_modal.yaml's."""
+    if sandbox.backend == 'daytona':
+        assert sandbox.disk_gib is not None, 'the config validator requires disk_gib on Daytona'
+        return {
+            'environment_class': DAYTONA_ENVIRONMENT,
+            'cpu': int(sandbox.cpu),
+            'memory_gib': sandbox.memory_mib // 1024,
+            'disk_gib': sandbox.disk_gib,
+            'block_network': sandbox.block_network,
+            'lifetime_seconds': int(sandbox.runtime_timeout_seconds),
+        }
+    environment: dict[str, Any] = {
+        'runtime_timeout': sandbox.runtime_timeout_seconds,
+        'deployment_timeout': sandbox.runtime_timeout_seconds,
+        'modal_sandbox_kwargs': {'cpu': sandbox.cpu, 'memory': sandbox.memory_mib},
+    }
+    if sandbox.block_network:
+        environment['environment_class'] = (
+            TASK_ENV_ENVIRONMENT if sandbox.task_env else OFFLINE_ENVIRONMENT
+        )
+    return environment
 
 
 def load_instances(subset: TaskSubset, instance_ids: list[str]) -> list[dict]:
@@ -363,6 +432,12 @@ def git_state() -> tuple[str, bool]:
 
 
 def sandbox_usd(sandbox: Sandbox, seconds: float) -> float:
+    """List-price estimate for one sandbox of this config over this wall time."""
+    if sandbox.backend == 'daytona':
+        assert sandbox.disk_gib is not None, 'the config validator requires disk_gib on Daytona'
+        return daytona_sandbox.sandbox_usd(
+            int(sandbox.cpu), sandbox.memory_mib // 1024, sandbox.disk_gib, seconds
+        )
     per_second = (
         sandbox.cpu * SANDBOX_USD_PER_CORE_SECOND
         + sandbox.memory_mib / 1024 * SANDBOX_USD_PER_GIB_SECOND

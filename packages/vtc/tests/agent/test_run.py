@@ -12,8 +12,10 @@ from vtc.agent.run import (
     sandbox_usd,
     terminate_sandboxes,
 )
+from vtc.agent.sandbox import bash_with_env
 
 ROOT = Path(__file__).parents[2]
+MODAL = Sandbox(cpu=1.0, memory_mib=2048, runtime_timeout_seconds=3600)
 
 
 def test_baseline_config_and_subset_load() -> None:
@@ -66,7 +68,7 @@ def test_sandbox_cost_at_modal_sandbox_rates() -> None:
 def test_instance_config_tags_a_copy() -> None:
     shared = {'environment': {'modal_sandbox_kwargs': {'cpu': 1.0}}, 'agent': {}}
     tagged = instance_config(
-        shared, {'vtc_run': 'r', 'vtc_instance': 'i'}, {'instance_id': 'a__b-1'}
+        shared, MODAL, {'vtc_run': 'r', 'vtc_instance': 'i'}, {'instance_id': 'a__b-1'}
     )
     assert {'shared': shared['environment'], 'tagged': tagged['environment']} == {
         'shared': {'modal_sandbox_kwargs': {'cpu': 1.0}},
@@ -83,7 +85,7 @@ def test_offline_instance_config_names_the_task_image() -> None:
             'modal_sandbox_kwargs': {},
         }
     }
-    tagged = instance_config(shared, {}, {'instance_id': 'django__django-11119'})
+    tagged = instance_config(shared, MODAL, {}, {'instance_id': 'django__django-11119'})
     assert tagged['environment']['image'] == (
         'docker.io/swebench/sweb.eval.x86_64.django_1776_django-11119:latest'
     )
@@ -109,3 +111,31 @@ def test_terminate_sandboxes_stops_tagged_sandbox() -> None:
         'exited': True,
         'again': 0,
     }
+
+
+def test_task_env_selects_the_bash_environment_only_when_asked() -> None:
+    config = load_yaml_model(RunConfig, ROOT / 'configs/runs/baseline-l0-paid.yaml')
+    offline = config.sandbox.model_copy(update={'block_network': True})
+    fixed = offline.model_copy(update={'task_env': True})
+    environments = [
+        build_mini_config(config.model_copy(update={'sandbox': s}), seed=3)['environment'][
+            'environment_class'
+        ]
+        for s in (offline, fixed)
+    ]
+    assert environments == [
+        'vtc.agent.sandbox.OfflineModalEnvironment',
+        'vtc.agent.sandbox.TaskEnvModalEnvironment',
+    ]
+
+
+def test_bash_with_env_adds_variables_and_keeps_the_command_whole() -> None:
+    command = "cd /testbed && python -c 'print(1)' | tail -1"
+    assert bash_with_env(command, {'PAGER': 'cat', 'BASH_ENV': '/root/.bashrc'}) == [
+        'env',
+        'PAGER=cat',
+        'BASH_ENV=/root/.bashrc',
+        'bash',
+        '-c',
+        command,
+    ]

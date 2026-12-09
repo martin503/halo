@@ -7,6 +7,7 @@ from minisweagent.environments.extra.swerex_modal import (
     SwerexModalEnvironmentConfig,
 )
 from swerex.deployment.modal import ModalDeployment
+from swerex.runtime.abstract import Command as RexCommand
 
 # The SWE-ReX this package's client speaks; the runtime inside the sandbox must match it.
 SWEREX_VERSION = '1.4.0'
@@ -52,3 +53,50 @@ class OfflineModalEnvironment(SwerexModalEnvironment):
             },
         )
         asyncio.run(self.deployment.start())
+
+
+class TaskEnvModalEnvironment(OfflineModalEnvironment):
+    """`OfflineModalEnvironment` whose commands run as `bash -c` with `env` added to the image's
+    environment, as on Daytona and in mini-swe-agent's Docker environment.
+
+    SWE-ReX's Modal environment runs `sh -c` with `env` replacing the environment, so
+    swebench.yaml's `BASH_ENV` never activates the task's conda env and `python` is the system
+    Python (PLAN.md decision log 2026-12-09).
+    """
+
+    def execute(
+        self, action: dict, cwd: str = '', *, timeout: int | None = None
+    ) -> dict[str, Any]:
+        command = action.get('command', '') if isinstance(action, dict) else action
+        try:
+            result = asyncio.run(
+                self.deployment.runtime.execute(
+                    RexCommand(
+                        command=bash_with_env(command, self.config.env),
+                        shell=False,
+                        check=False,
+                        cwd=cwd or self.config.cwd,
+                        timeout=timeout or self.config.timeout,
+                        merge_output_streams=True,
+                    )
+                )
+            )
+            output = {
+                'output': result.stdout,
+                'returncode': result.exit_code,
+                'exception_info': '',
+            }
+        except Exception as exc:  # the parent's handling: any runtime failure is an observation
+            output = {
+                'output': str(exc),
+                'returncode': -1,
+                'exception_info': f'An error occurred while executing the command: {exc}',
+                'extra': {'exception_type': type(exc).__name__, 'exception': str(exc)},
+            }
+        self._check_finished(output)
+        return output
+
+
+def bash_with_env(command: str, env: dict[str, str]) -> list[str]:
+    """argv running `command` under `bash -c` with `env` added to the inherited environment."""
+    return ['env', *(f'{name}={value}' for name, value in env.items()), 'bash', '-c', command]

@@ -8,6 +8,7 @@ authors = [
     { name = "Marcin", email = "m6rcin53@gmail.com" }
 ]
 dependencies = [
+    "daytona[v0-sdk]>=2.9.0",
     "huggingface-hub>=2.6.0",
     "loguru>=0.8.0",
     "mini-swe-agent[modal]==2.4.6",
