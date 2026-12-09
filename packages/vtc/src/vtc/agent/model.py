@@ -13,7 +13,7 @@ from minisweagent.models.utils.actions_toolcall import (
     format_toolcall_observation_messages,
     parse_toolcall_actions,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from vtc.providers.tinker import (
     FREE_MODEL,
@@ -59,6 +59,9 @@ class InklingModelConfig(BaseModel):
     seed: int = 0
     observation_template: str = ''
     format_error_template: str = '{{ error }}'
+    # Prompt plus reply, below the model's own limit (CONTEXT_TOKENS): e.g. 95k for SFT rows that
+    # still train, or 200k for paid Mini's page-text reruns. Required for models not listed there.
+    context_tokens: int | None = Field(default=None, gt=0)
 
 
 class ContextOverflow(InterruptAgentFlow):
@@ -73,8 +76,7 @@ class InklingTinkerModel:
 
     def __init__(self, **kwargs: Any) -> None:
         self.config = InklingModelConfig(**kwargs)
-        if self.config.model_name not in CONTEXT_TOKENS:
-            raise ValueError(f'unknown context size for {self.config.model_name}')
+        self.context = context_limit(self.config.model_name, self.config.context_tokens)
         self._calls = 0
 
     def query(self, messages: list[MiniMessage], **kwargs: Any) -> MiniMessage:
@@ -85,11 +87,14 @@ class InklingTinkerModel:
             model_input = template_model_input(
                 template_messages, pngs, config.effort, tools=[BASH_TOOL]
             )
+            # The prompt in text mode: itself, unless prepare packed something (pages or text).
             text_prompt_tokens = (
-                model_input.length if not pngs else _text_tokens(text_messages, config.effort)
+                model_input.length
+                if template_messages is text_messages
+                else _text_tokens(text_messages, config.effort)
             )
         prompt_tokens = model_input.length
-        context = CONTEXT_TOKENS[config.model_name]
+        context = self.context
         if prompt_tokens >= context:
             raise _overflow(prompt_tokens, 'prompt alone fills the context')
         seed = config.seed * SEEDS_PER_RUN_SEED + self._calls
@@ -174,6 +179,18 @@ class InklingTinkerModel:
                 'config': {'model': self.config.model_dump(mode='json'), 'model_type': model_type}
             }
         }
+
+
+def context_limit(model_name: str, cap: int | None) -> int:
+    """Prompt plus reply allowed: the cap if set, else the model's own limit."""
+    limit = CONTEXT_TOKENS.get(model_name)
+    if cap is None:
+        if limit is None:
+            raise ValueError(f'unknown context size for {model_name}: set context_tokens')
+        return limit
+    if limit is not None and cap > limit:
+        raise ValueError(f'context_tokens {cap} is above {model_name} limit {limit}')
+    return cap
 
 
 def is_context_cut(

@@ -187,3 +187,25 @@ def test_swe_rebench_subset_needs_a_revision() -> None:
             selection='x',
             instance_ids=['a'],
         )
+
+
+def test_nebius_provider_goes_with_the_nebius_model_class_only() -> None:
+    config = load_yaml_model(RunConfig, ROOT / 'configs/runs/baseline-l0-paid.yaml').model_dump()
+    results = {}
+    for name, provider, model_class in [
+        ('tinker_text', 'tinker', 'vtc.agent.model.InklingTinkerModel'),
+        ('nebius_block', 'nebius', 'vtc.agent.block_model.NebiusBlockModel'),
+        ('nebius_text', 'nebius', 'vtc.agent.model.InklingTinkerModel'),
+        ('tinker_nebius_class', 'tinker', 'vtc.agent.block_model.NebiusBlockModel'),
+    ]:
+        try:
+            RunConfig.model_validate(config | {'provider': provider, 'model_class': model_class})
+            results[name] = 'ok'
+        except ValueError:
+            results[name] = 'refused'
+    assert results == {
+        'tinker_text': 'ok',
+        'nebius_block': 'ok',
+        'nebius_text': 'refused',
+        'tinker_nebius_class': 'refused',
+    }

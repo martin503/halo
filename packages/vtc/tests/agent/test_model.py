@@ -1,6 +1,8 @@
 import json
 
-from vtc.agent.model import is_context_cut, parse_reply, to_template
+import pytest
+
+from vtc.agent.model import context_limit, is_context_cut, parse_reply, to_template
 
 
 def test_parses_thinking_text_and_two_tool_calls() -> None:
@@ -77,3 +79,31 @@ def test_only_a_reply_that_fills_the_context_is_a_context_cut() -> None:
         is_context_cut('length', 19_972, 16_384, 65_536),
         is_context_cut('stop', 65_000, 536, 65_536),
     ] == [True, False, False]
+
+
+@pytest.mark.parametrize(
+    ('model', 'cap', 'expected'),
+    [
+        ('thinkingmachines/Inkling-2-Mini:peft:65536:free', None, 65_536),
+        ('thinkingmachines/Inkling-2-Mini:peft:262144', 200_000, 200_000),
+        ('thinkingmachines/Inkling-2-Small', 95_000, 95_000),
+    ],
+)
+def test_context_limit_takes_the_cap_or_the_model_limit(
+    model: str, cap: int | None, expected: int
+) -> None:
+    assert context_limit(model, cap) == expected
+
+
+@pytest.mark.parametrize(
+    ('model', 'cap'),
+    [
+        ('thinkingmachines/Inkling-2-Small', None),
+        ('thinkingmachines/Inkling-2-Mini:peft:65536:free', 70_000),
+    ],
+)
+def test_context_limit_refuses_unknown_models_without_a_cap_and_caps_above_the_limit(
+    model: str, cap: int | None
+) -> None:
+    with pytest.raises(ValueError):
+        context_limit(model, cap)

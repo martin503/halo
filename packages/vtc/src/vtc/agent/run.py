@@ -113,11 +113,19 @@ class RunConfig(BaseModel):
     workers: int = Field(gt=0)
     sandbox: Sandbox
     prices: Prices
+    # Where the model samples. Nebius runs use vtc.agent.block_model.NebiusBlockModel.
+    provider: Literal['tinker', 'nebius'] = 'tinker'
+    # Prompt plus reply allowed, below the model's own limit (vtc.agent.model.context_limit).
+    context_tokens: int | None = Field(default=None, gt=0)
 
     @model_validator(mode='after')
     def _rendering_needs_render_config(self) -> 'RunConfig':
         if self.level != 'L0' and self.render_config is None:
             raise ValueError(f'level {self.level} needs a render_config')
+        if (self.provider == 'nebius') != self.model_class.endswith('NebiusBlockModel'):
+            raise ValueError(
+                'provider nebius goes with a NebiusBlockModel model class, and only it'
+            )
         return self
 
 
@@ -192,7 +200,7 @@ def run(
         'git_sha': git_sha,
         'git_dirty': git_dirty,
         'harness': f'mini-swe-agent {mini_version}',
-        'provider': 'tinker',
+        'provider': config.provider,
         'model': config.model,
         'effort': config.effort,
         'level': config.level,
@@ -389,6 +397,7 @@ def build_mini_config(config: RunConfig, seed: int) -> dict[str, Any]:
             'max_tokens': config.max_tokens,
             'temperature': config.temperature,
             'keep_past_thinking': config.keep_past_thinking,
+            'context_tokens': config.context_tokens,
             'seed': seed,
         },
     }
