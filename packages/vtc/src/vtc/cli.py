@@ -28,7 +28,34 @@ def main() -> None:
     grade.add_argument(
         '--allow-dirty', action='store_true', help='grade on a dirty tree (exploratory)'
     )
+    check = commands.add_parser('check', help='integrity checks of a run (free, deterministic)')
+    check.add_argument('config', type=Path, help='configs/runs/<id>.yaml')
+    check.add_argument('--seed', type=int, required=True)
+    check.add_argument(
+        '--rebuild', action='store_true', help="also rebuild every call's prompt (CPU, minutes)"
+    )
+    judge = commands.add_parser('judge', help="an LLM judge's reading of a run's resolved tasks")
+    judge.add_argument('config', type=Path, help='configs/runs/<id>.yaml')
+    judge.add_argument('--seed', type=int, required=True)
+    judge.add_argument('--judge', type=Path, required=True, help='configs/judges/<id>.yaml')
+    judge.add_argument('--max-tasks', type=int, required=True, help='cap on instances judged')
+    judge.add_argument('--dry-run', action='store_true', help='print the plan and cost only')
+    judge.add_argument(
+        '--allow-dirty', action='store_true', help='judge on a dirty tree (exploratory)'
+    )
     args = parser.parse_args()
+    if args.command == 'judge':
+        from vtc.agent.judge import judge as judge_run
+
+        judge_run(
+            args.config, args.seed, args.judge, args.max_tasks, args.dry_run, args.allow_dirty
+        )
+        return
+    if args.command == 'check':
+        from vtc.agent.checks import check as check_run  # imports mini-swe-agent and Tinker
+
+        check_run(args.config, args.seed, args.rebuild)
+        return
     if args.command == 'grade':
         from vtc.agent.grade import grade as grade_run  # imports mini-swe-agent and swebench
 

@@ -74,6 +74,13 @@ EVAL_SCRIPT = '/eval.sh'
 REBENCH_TESTS = '/tests'
 REBENCH_VERIFIER = '/logs/verifier'
 GIT_DIFF = 'git -c core.fileMode=false diff'
+# Commits that a ref reaches, HEAD (the task's base commit) doesn't, and that are not older than
+# HEAD: the agent saw the same image, so any line here is a later change it could have read from
+# git history. `--not HEAD` keeps out HEAD's ancestors, which a rebase leaves with HEAD's own date.
+NEWER_COMMITS = (
+    'git log --all --not HEAD --format="%H %cI %s" --since="$(git log -1 --format=%cI HEAD)"; true'
+)
+NEWER_COMMITS_FILE = 'newer_commits.txt'
 # swebench 5 grades from datasets carrying each instance's image, eval script and log parser. The
 # agent ran on the original dataset; the regraded one has the same instances, problem statements,
 # patches and test lists (checked for swebench-verified-100 on 2026-12-06).
@@ -191,6 +198,9 @@ def grade(
             if stopped:
                 logger.warning(f'stopped {stopped} grading sandboxes left running')
     log_grade_summary(subset, tasks, read_records(GradeRecord, run_dir / 'grades'), backend)
+    from vtc.agent.checks import check  # imports this module
+
+    check(config_path, seed, rebuild=False, runs_dir=runs_dir)
     return new
 
 
@@ -346,6 +356,8 @@ async def grade_rebench_instance(
     sandbox = await start(task, rebench.docker_image, rebench.workdir)
     log: list[str] = [f'sandbox {sandbox.name}, image {rebench.docker_image}']
     try:
+        code, newer = await sandbox.shell(NEWER_COMMITS)
+        (out_dir / NEWER_COMMITS_FILE).write_text(f'exit {code}\n{newer}')
         if not await apply_patch(sandbox, task.patch, log):
             return 'unresolved', 'patch did not apply (see run_instance.log)'
         await sandbox.shell(f'mkdir -p {REBENCH_TESTS}')

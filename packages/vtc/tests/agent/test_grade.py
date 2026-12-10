@@ -1,3 +1,5 @@
+import os
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from swebench.types import TestSpec as SwebenchTestSpec
 
 from tests._mocks.grade_sandbox import FakeGradeSandbox
 from vtc.agent.grade import (
+    NEWER_COMMITS,
     GradeRecord,
     GradeSandbox,
     StartSandbox,
@@ -341,3 +344,29 @@ def test_rebench_gold_patch_resolves_and_unappliable_patch_does_not_on_daytona(
         'gold': ('resolved', None),
         'unappliable': ('unresolved', 'patch did not apply (see run_instance.log)'),
     }
+
+
+def test_newer_commits_lists_only_later_commits_off_heads_history(tmp_path: Path) -> None:
+    def git(*args: str, date: str = '2022-12-28T15:41:59+01:00') -> str:
+        env = {**os.environ, 'GIT_AUTHOR_DATE': date, 'GIT_COMMITTER_DATE': date,
+               'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}  # fmt: skip
+        command = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args]
+        return subprocess.run(command, cwd=tmp_path, env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()  # fmt: skip
+
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'root', date='2020-01-01T00:00:00+00:00')
+    git('checkout', '-q', '-b', 'old-side')
+    git('commit', '-q', '--allow-empty', '-m', 'old side work', date='2020-06-01T00:00:00+00:00')
+    git('checkout', '-q', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'same-second ancestor')
+    git('commit', '-q', '--allow-empty', '-m', 'base')
+    git('commit', '-q', '--allow-empty', '-m', 'same-second descendant')
+    git('commit', '-q', '--allow-empty', '-m', 'later fix', date='2023-01-05T10:00:00+01:00')
+    git('checkout', '-q', '--detach', 'HEAD~2')
+    out = subprocess.run(NEWER_COMMITS, shell=True, cwd=tmp_path, capture_output=True, text=True,
+                         env={**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null'}).stdout  # fmt: skip
+    assert [line.split(' ', 2)[2] for line in out.splitlines()] == [
+        'later fix',
+        'same-second descendant',
+    ]

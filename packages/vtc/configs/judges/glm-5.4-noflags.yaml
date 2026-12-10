@@ -1,0 +1,9 @@
+id: glm-5.4-noflags
+url: https://inference.baseten.co/v1/chat/completions
+api_key_env: BASETEN_API_KEY
+model: zai-org/GLM-5.4
+max_tokens: 4096
+temperature: 0.0
+concurrency: 8
+prices: {input: 1.40, cached_input: 0.18, output: 4.40, source: "Baseten Model APIs, given by the user 2026-12-10"}
+show_flags: false  # calibration: is the judge anchored on the regex flags?

@@ -1,0 +1,8 @@
+id: kimi-k3.1-pro
+url: https://inference.baseten.co/v1/chat/completions
+api_key_env: BASETEN_API_KEY
+model: moonshotai/Kimi-K3.1-Pro
+max_tokens: 32768
+temperature: 0.0
+concurrency: 4  # 8 hit HTTP 429 on Baseten (2026-12-10)
+prices: {input: 2.00, cached_input: 0.20, output: 10.00, source: "Baseten Model APIs, given by the user 2026-12-10"}
