@@ -69,7 +69,8 @@ def _content(content: object, queue: list[bytes]) -> object:
 
 
 class NebiusClient:
-    """Synchronous chat completions with bounded retries.
+    """Synchronous chat completions with bounded retries, on Nebius by default or on another
+    OpenAI-style server at `url` (a self-hosted vLLM).
 
     Sync on purpose: mini-swe-agent calls the model from its worker threads (PLAN.md risks, the
     same exception as the Tinker bridge).
@@ -80,17 +81,24 @@ class NebiusClient:
         api_key: str | None = None,
         transport: httpx.BaseTransport | None = None,
         backoff: Sequence[float] = BACKOFF_SECONDS,
+        url: str = URL,
+        label: str = 'Nebius',
+        follow_redirects: bool = False,
     ) -> None:
-        self._http = httpx.Client(timeout=1200, transport=transport)
+        self._http = httpx.Client(
+            timeout=1200, transport=transport, follow_redirects=follow_redirects
+        )
         self._headers = {'Authorization': 'Bearer ' + (api_key or os.environ[API_KEY_ENV])}
         self._backoff = backoff
+        self._url = url
+        self._label = label
 
     def chat(self, body: Message) -> Message:
         """The response JSON; retries 408/409/425/429/5xx and transport errors, then raises."""
         problem = ''
         for attempt, wait in enumerate([*self._backoff, None]):
             try:
-                response = self._http.post(URL, json=body, headers=self._headers)
+                response = self._http.post(self._url, json=body, headers=self._headers)
             except httpx.TransportError as exc:
                 problem = f'{type(exc).__name__}: {exc}'
             else:
@@ -98,11 +106,15 @@ class NebiusClient:
                     return response.json()
                 if response.status_code not in RETRY_STATUS:
                     raise RuntimeError(
-                        f'Nebius HTTP {response.status_code}: {response.text[:2000]}'
+                        f'{self._label} HTTP {response.status_code}: {response.text[:2000]}'
                     )
                 problem = f'HTTP {response.status_code}: {response.text[:300]}'
             if wait is None:
                 break
-            logger.warning(f'Nebius attempt {attempt + 1} failed ({problem}); retry in {wait} s')
+            logger.warning(
+                f'{self._label} attempt {attempt + 1} failed ({problem}); retry in {wait} s'
+            )
             time.sleep(wait)
-        raise RuntimeError(f'Nebius failed after {len(self._backoff) + 1} attempts: {problem}')
+        raise RuntimeError(
+            f'{self._label} failed after {len(self._backoff) + 1} attempts: {problem}'
+        )

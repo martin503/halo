@@ -1,4 +1,5 @@
 import io
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from vtc.render.layouts.stitch import grid
 from vtc.render.tokens import count_prompt_tokens, image_cost
 
 RENDER_CONFIGS = Path(__file__).parents[3] / 'configs' / 'render'
+VLLM_API_KEY_ENV = 'VLLM_API_KEY'
 
 
 class BlockConfig(BaseModel):
@@ -68,7 +70,15 @@ class NebiusBlockModel(BlockModel):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self._client = NebiusClient()
+        self._client = self._build_client(kwargs)
+
+    def _build_client(self, options: dict[str, Any]) -> NebiusClient:
+        return NebiusClient()
+
+    def _usage(
+        self, response: dict[str, Any], prompt_tokens: int, tmsgs: list[MiniMessage]
+    ) -> dict:
+        return nebius_usage(response, prompt_tokens, tmsgs)
 
     def query(self, messages: list[MiniMessage], **kwargs: Any) -> MiniMessage:
         config = self.config
@@ -91,7 +101,7 @@ class NebiusBlockModel(BlockModel):
             'seed': seed,
             'chat_template_kwargs': {'reasoning_effort': config.effort},
         })  # fmt: skip
-        usage = nebius_usage(response, prompt_tokens, tmsgs)
+        usage = self._usage(response, prompt_tokens, tmsgs)
         usage |= {
             'text_prompt_tokens': text_prompt_tokens,
             'image_tokens': sum(_patches(png) for png in pngs),
@@ -132,10 +142,57 @@ class NebiusBlockModel(BlockModel):
         return {
             'role': 'assistant',
             'content': message.get('content') or '',
-            'reasoning_content': message.get('reasoning_content'),
+            # vLLM names the parsed thinking `reasoning`; Nebius `reasoning_content`.
+            'reasoning_content': message.get('reasoning_content') or message.get('reasoning'),
             'tool_calls': tool_calls,
             'extra': {'actions': actions, **extra},
         }
+
+
+class VllmOptions(BaseModel):
+    """Where a `VllmBlockModel` samples, from the run config's model options."""
+
+    model_config = ConfigDict(extra='ignore')
+
+    url: str  # the server's chat completions URL
+
+
+class VllmBlockModel(NebiusBlockModel):
+    """`BlockModel` sampling a self-hosted vLLM server (OpenAI-style chat at `url`), e.g. a
+    Halo-trained adapter served under its own name. vLLM renders the chat with the model's own
+    template, so its prompt count should equal ours; both are recorded."""
+
+    def _build_client(self, options: dict[str, Any]) -> NebiusClient:
+        # A Modal web endpoint answers a request still running after 150 s with a 303 to a URL
+        # that returns its result; the client follows it (as a GET, as 303 asks).
+        return NebiusClient(
+            api_key=os.environ[VLLM_API_KEY_ENV],
+            url=VllmOptions(**options).url,
+            label='vLLM',
+            follow_redirects=True,
+        )
+
+    def _usage(
+        self, response: dict[str, Any], prompt_tokens: int, tmsgs: list[MiniMessage]
+    ) -> dict:
+        return vllm_usage(response, prompt_tokens)
+
+
+def vllm_usage(response: dict[str, Any], prompt_tokens: int) -> dict:
+    """Token usage of one vLLM call, with the server's prompt count beside ours."""
+    reported = response.get('usage') or {}
+    server_prompt = int(reported.get('prompt_tokens') or 0)
+    if server_prompt != prompt_tokens:
+        logger.warning(f'vLLM counts {server_prompt} prompt tokens, ours {prompt_tokens}')
+    details = reported.get('prompt_tokens_details') or {}
+    return {
+        'prompt_tokens': prompt_tokens,
+        'server_prompt_tokens': server_prompt,
+        'cache_hit_tokens': int(details.get('cached_tokens') or 0),
+        'completion_tokens': int(reported.get('completion_tokens') or 0),
+        'finish_reason': response['choices'][0].get('finish_reason') or 'stop',
+        'response_id': response.get('id'),
+    }
 
 
 def nebius_usage(response: dict[str, Any], prompt_tokens: int, tmsgs: list[MiniMessage]) -> dict:

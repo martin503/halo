@@ -1,0 +1,28 @@
+id: swe-rebench-v2.1-batch200-hard
+dataset: ibragim-bad/SWE-rebench-V2.1-harbor
+split: train
+selection: 'The hard instances of swe-rebench-v2.1-batch200: ContextOverflow on free Mini (batch200-mini-pagetext-w8-free-s1, 65,536) and again on paid Mini (batch200-mini-pagetext-w8-paid150k-s1, 150,000)'
+revision: 0e0ee91c0e8b09472167ed6edc36dd22dd8e4c09
+instance_ids:
+- aarhus-psychiatry-research__timeseriesflattener-337
+- aeye-lab__pymovements-1031
+- asphalt-framework__asphalt-119
+- biopragmatics__bioregistry-1429
+- canonical__operator-1373
+- esmvalgroup__esmvalcore-462
+- google__vimdoc-89
+- googleapis__python-bigquery-626
+- http-apis__hydrus-591
+- ioos__compliance-checker-730
+- mpmath__mpmath-881
+- neurotechx__moabb-447
+- opennmt__opennmt-tf-515
+- owkin__pydeseq2-349
+- pyro-ppl__numpyro-1792
+- python-graphblas__python-graphblas-254
+- python-pillow__pillow-8230
+- sappelhoff__pyprep-92
+- scoutapp__scout_apm_python-460
+- spacetelescope__jwst-8207
+- tortoise__tortoise-orm-277
+- xonsh__xonsh-2738

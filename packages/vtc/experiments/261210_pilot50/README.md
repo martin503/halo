@@ -26,11 +26,25 @@ Free-variant overflows hit after 16–56 calls (median 27) at page-text peaks 55
 
 **Projection at a 150k cap** (`projection.py --cap 150000 --budget 30`): easy 21 (21 resolved), medium 25 (20 resolved), hard 4; $0.0501 Tinker + $0.0249 Daytona per pilot task. $30 of Tinker: about 598 tasks, about 251 easy + 239 medium solved (bootstrap over the 50 tasks, 10,000 draws: 90% interval 368–678 solved). Tinker + Daytona from $30: about 400 tasks, 168 + 160 solved (251–434). Replayed at 200k the method gives back the run's $2.7328.
 
-## Results: Small
+## Results: Small, first pass
 
-(in progress: rerun of the 23 errored tasks)
+Before the rerun: 27 finished tasks cost $4.43 in tokens (mean $0.164, median $0.081; the two `TimeExceeded` tasks, 171 and 117 calls, $1.06 and $0.78); the 23 errored attempts spent $2.04 (records and trajectories kept in `out/small-529-errors/`). Nebius-reported prompt counts equal ours minus the past tool calls on every call (125/125 in the smoke run). Final numbers below.
 
-So far: 27 finished tasks cost $4.43 in tokens (mean $0.164, median $0.081; the two `TimeExceeded` tasks, 171 and 117 calls, $1.06 and $0.78); the 23 errored attempts spent $2.04 (records and trajectories kept in `out/small-529-errors/`). Nebius-reported prompt counts equal ours minus the past tool calls on every call (125/125 in the smoke run).
+## Compression (`compression.py`)
+
+Per model call, prompt tokens in plain text mode (L0, the record's `text_prompt_tokens`) vs with packed turns as stitch pages (Small: what it was sent; Mini: rebuilt with `pack_as='images'`, the context its SFT rows train on); Mini's set is the free trajectory unless it overflowed, else the paid 200k rerun; Small's 48 trajectories without an infrastructure error (incl. `TimeExceeded`).
+
+| | Mini (50 trajectories, 2,044 calls) | Small (48 trajectories, 2,599 calls) |
+|---|---|---|
+| Sum of prompt tokens, text → image | 84,270,467 → 36,757,154 (2.293×) | 109,016,158 → 43,964,950 (2.480×) |
+| Per call with packed turns (1,644 / 2,216), p10 / median / p90 | 1.594 / 2.385 / 3.007 | 1.669 / 2.505 / 3.054 |
+| Peak context per trajectory, median text → image (median ratio) | 50,603 → 22,501.5 (2.18×) | 51,829.5 → 23,175 (2.35×) |
+| Largest peak, text / image | 163,867 / 78,023 | 160,677 / 51,881 |
+| Sent to the model | page text 104,086,277 (1.235× text) | images (as above) |
+
+## Results: Small, final (graded at `deeb5899`)
+
+33 submitted, 30 resolved, 3 unresolved; 15 `TimeExceeded` (2-hour wall limit while Nebius took 60–150 s per call), 2 errors (`locust` sandbox expired, `acquisition` never ran). Nebius $12.94 (list prices: $0.27 smoke, $6.21 first run, $6.46 rerun with 20% cache hits), Daytona agent $9.20, grading $0.03. `vtc check`: 48 ok (6 `fix_hunting`, 1 `network_blocked`; no newer commits on the 33 measured).
 
 ## Integrity checks (Mini, both runs)
 

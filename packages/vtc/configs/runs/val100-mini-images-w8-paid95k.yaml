@@ -1,0 +1,33 @@
+# Baseline for the trained adapter (user decision 2026-12-10): base Inkling-2-Mini on the 100 held-out validation tasks in the setting it is trained for: W = 8, old turns packed 7 at a time as stitch page IMAGES (the SFT rows' form), context capped at 95k (the training rows' bound). Every task on paid Mini (no free-then-rerun: a second sample only for overflowed tasks would bias the resolved rate); the adapter must be evaluated the same way. Daytona, network blocked.
+id: val100-mini-images-w8-paid95k
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.BlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+tasks: configs/tasks/swe-rebench-v2.1-val100.yaml
+model: thinkingmachines/Inkling-2-Mini:peft:262144
+provider: tinker
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 7200
+workers: 12
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 7500
+  block_network: true
+  task_env: true
+prices:
+  input: 0.15
+  cached_input: 0.015
+  output: 0.50
+  source: "Tinker models and pricing page, thinkingmachines/Inkling-2-Mini:peft:262144 (per 1M tokens), checked 2026-12-09"

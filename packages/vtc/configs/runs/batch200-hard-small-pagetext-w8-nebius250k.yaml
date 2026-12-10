@@ -1,0 +1,33 @@
+# Small on batch200's 22 hard tasks the way Mini runs, as tried on pilot50's 4 (pilot50-hard-small-pagetext-w8-nebius250k) (user decision 2026-12-10): W = 8, old turns packed 7 at a time as the exact text their stitch pages draw (not images), context capped at 250,000 (user, 2026-12-10: more room than paid Mini); Inkling-2-Small on Nebius Token Factory. Wall limit 6 h (sandbox 6 h 5 min) because Nebius took 60-150 s per call on 2026-12-10; the 250-step limit is the real cap. Daytona, network blocked.
+id: batch200-hard-small-pagetext-w8-nebius250k
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.NebiusBlockModel
+model_options:
+  window: 8
+  pack_as: text
+  max_image_to_text: 1.0
+tasks: configs/tasks/swe-rebench-v2.1-batch200-hard.yaml
+model: thinkingmachines/Inkling-2-Small
+provider: nebius
+context_tokens: 250000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 21600
+workers: 11
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 21900
+  block_network: true
+  task_env: true
+prices:
+  input: 0.30
+  cached_input: 0.06
+  output: 1.00
+  source: "Nebius Token Factory /v1/models pricing, thinkingmachines/Inkling-2-Small (per 1M tokens), checked 2026-12-09"

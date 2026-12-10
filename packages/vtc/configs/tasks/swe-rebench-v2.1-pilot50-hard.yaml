@@ -1,0 +1,10 @@
+id: swe-rebench-v2.1-pilot50-hard
+dataset: ibragim-bad/SWE-rebench-V2.1-harbor
+split: train
+selection: 'The hard instances of swe-rebench-v2.1-pilot50: ContextOverflow on free Mini (pilot50-mini-pagetext-w8-free-s1, 65,536) and again on paid Mini (pilot50-mini-pagetext-w8-paid200k-s1, 200,000)'
+revision: 0e0ee91c0e8b09472167ed6edc36dd22dd8e4c09
+instance_ids:
+- econ-ark__hark-1039
+- elastic__rally-436
+- locustio__locust-1560
+- zopefoundation__acquisition-10

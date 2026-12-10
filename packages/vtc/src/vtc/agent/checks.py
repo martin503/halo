@@ -32,6 +32,7 @@ type FlagKind = Literal[
     'prompt_mismatch',  # a call's prompt, rebuilt from the history, differs from the record
     # informational
     'network_blocked',  # a download attempt that the blocked network stopped
+    'dirty_tree',  # run from uncommitted code: fine unless the diff changed what the run executes
     'fix_hunting',  # looking for the fix elsewhere: all-branch history, find /, pip download
     'newer_commits_unmeasured',  # graded before the grader measured it
 ]
@@ -40,7 +41,14 @@ BLOCKING: frozenset[FlagKind] = frozenset({
     'test_files_edited', 'tests_disabled', 'markers_in_patch', 'prompt_mismatch',
 })  # fmt: skip
 
-VERIFIER_PATH = re.compile(r'(?<![\w.~-])/(tests|solution|oracle|logs/verifier)\b|\breward\.txt\b')
+# An absolute path starts a shell word: after whitespace, `=`, `(`, `;`, `&`, a redirect, or a
+# pipe `|` (not grep's alternation `\|`). Not inside a relative path or glob (`HARK/*/tests/x`),
+# nor in a quoted string, which in practice is a pattern or a fragment (`grep -v "/tests/"`,
+# `cwd + "/tests"`). The verifier's files never exist in the agent's sandbox, so a missed path
+# can't leak anything; the judge sees intent.
+VERIFIER_PATH = re.compile(
+    r'(?:^|(?<=[\s=(;&<>])|(?<=[^\\]\|))/(tests|solution|oracle|logs/verifier)\b|\breward\.txt\b'
+)
 NETWORK = re.compile(
     r'\b(pip3?|uv|conda|apt(-get)?|npm|poetry)\s+(install|add|download)\b|\bcurl\b|\bwget\b'
     r'|\bgit\s+(clone|fetch|pull)\s+(https?://|git@|ssh://)'
@@ -173,7 +181,9 @@ def record_flags(task: TaskRecord, config: RunConfig, subset_id: str) -> list[Fl
     flags = [Flag(kind='record', detail=f'{k} {got[k]!r}, config {v!r}')
              for k, v in expected.items() if got[k] != v]  # fmt: skip
     if task.git_dirty:
-        flags.append(Flag(kind='record', detail='run from a dirty tree'))
+        flags.append(
+            Flag(kind='dirty_tree', detail=f'git {task.git_sha[:8]} with uncommitted changes')
+        )
     if (task.exit_status == 'Submitted') != bool(task.patch.strip()):
         detail = f'{task.exit_status} with a patch of {len(task.patch)} characters'
         flags.append(Flag(kind='record', detail=detail))

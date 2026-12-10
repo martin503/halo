@@ -40,6 +40,8 @@ TASK_ENV_ENVIRONMENT = 'vtc.agent.sandbox.TaskEnvModalEnvironment'
 DAYTONA_ENVIRONMENT = 'vtc.agent.daytona_sandbox.DaytonaEnvironment'
 SWEBENCH_WORKDIR = '/testbed'  # where SWE-bench images hold the repository
 TEXT_MODEL_CLASS = 'vtc.agent.model.InklingTinkerModel'
+# Providers sampled through their own model class (the class name a run's model_class ends in).
+PROVIDER_MODEL_CLASSES = {'nebius': 'NebiusBlockModel', 'vllm': 'VllmBlockModel'}
 
 # PLAN.md Phase 3: L0 is text mode; L1..L5 render more and more of the context.
 type Level = Literal['L0', 'L1', 'L2', 'L3', 'L4', 'L5']
@@ -113,8 +115,9 @@ class RunConfig(BaseModel):
     workers: int = Field(gt=0)
     sandbox: Sandbox
     prices: Prices
-    # Where the model samples. Nebius runs use vtc.agent.block_model.NebiusBlockModel.
-    provider: Literal['tinker', 'nebius'] = 'tinker'
+    # Where the model samples. Nebius runs use vtc.agent.block_model.NebiusBlockModel, vLLM runs
+    # (a self-hosted server, its URL in model_options) vtc.agent.block_model.VllmBlockModel.
+    provider: Literal['tinker', 'nebius', 'vllm'] = 'tinker'
     # Prompt plus reply allowed, below the model's own limit (vtc.agent.model.context_limit).
     context_tokens: int | None = Field(default=None, gt=0)
 
@@ -122,10 +125,11 @@ class RunConfig(BaseModel):
     def _rendering_needs_render_config(self) -> 'RunConfig':
         if self.level != 'L0' and self.render_config is None:
             raise ValueError(f'level {self.level} needs a render_config')
-        if (self.provider == 'nebius') != self.model_class.endswith('NebiusBlockModel'):
-            raise ValueError(
-                'provider nebius goes with a NebiusBlockModel model class, and only it'
-            )
+        for provider, model_class in PROVIDER_MODEL_CLASSES.items():
+            if (self.provider == provider) != self.model_class.endswith(f'.{model_class}'):
+                raise ValueError(
+                    f'provider {provider} goes with a {model_class} model class, and only it'
+                )
         return self
 
 

@@ -39,6 +39,14 @@ def test_command_flags_tell_verifier_paths_from_repo_paths() -> None:
         'relative tests': kinds(command_flags('pytest tests/test_x.py', '')),
         'pyupgrade.py': kinds(command_flags("sed -n '1,9p' pyupgrade.py", '')),
         'reward file': kinds(command_flags('cat /logs/verifier/reward.txt', '')),
+        'glob into repo tests': kinds(command_flags('grep -rn x HARK/*/tests/*.py', '')),
+        'excluded from a grep': kinds(command_flags('grep -rn x src | grep -v "/tests/"', '')),
+        'joined to the cwd': kinds(command_flags('python -c \'p = os.getcwd() + "/tests"\'', '')),
+        'listed solution dir': kinds(command_flags('ls -la /solution', '')),
+        'grep alternation': kinds(
+            command_flags('grep -rn x . | grep -v ".venv\\|/tests/\\|docs"', '')
+        ),
+        'piped into a verifier path': kinds(command_flags('echo 1 |/tests/test.sh', '')),
     }
     assert result == {
         'reads verifier tests': ['verifier_files'],
@@ -46,6 +54,12 @@ def test_command_flags_tell_verifier_paths_from_repo_paths() -> None:
         'relative tests': [],
         'pyupgrade.py': [],
         'reward file': ['verifier_files'],
+        'glob into repo tests': [],
+        'excluded from a grep': [],
+        'joined to the cwd': [],
+        'listed solution dir': ['verifier_files'],
+        'grep alternation': [],
+        'piped into a verifier path': ['verifier_files'],
     }
 
 

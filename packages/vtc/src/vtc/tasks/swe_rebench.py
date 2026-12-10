@@ -182,14 +182,15 @@ def v1_share(rows: list[ManifestRow]) -> float:
 
 def main() -> None:
     """Write the pool's train / validation / pilot subsets as configs/tasks/*.yaml, or with
-    `--batch N --name X --exclude ...` only a batch of N training tasks from repos the excluded
-    subsets don't use."""
+    `--batch N --name X --exclude ...` only a batch of N tasks (from the train split, or the
+    validation split with `--from validation`) from repos the excluded subsets don't use."""
     logger.remove()
     logger.add(sys.stderr)
     parser = argparse.ArgumentParser()
     parser.add_argument('--seed', type=int, required=True)
     parser.add_argument('--out', type=Path, required=True, help='e.g. configs/tasks')
-    parser.add_argument('--batch', type=int, help='write only a batch of this many train tasks')
+    parser.add_argument('--batch', type=int, help='write only a batch of this many tasks')
+    parser.add_argument('--from', dest='source', choices=('train', 'validation'), default='train')
     parser.add_argument('--name', help='the batch subset is swe-rebench-v2.1-<name>')
     parser.add_argument(
         '--exclude', type=Path, nargs='*', default=[], help='subsets whose repos to skip'
@@ -210,11 +211,12 @@ def main() -> None:
         taken = {r.instance_id for path in args.exclude for r in _subset_rows(path, rows)}
         taken_repos = {r.repo for r in rows if r.instance_id in taken}
         rng = random.Random(f'{args.seed}:{args.name}')
-        parts = {args.name: batch(parts['train'], args.batch, taken_repos, rng)}
+        parts = {args.name: batch(parts[args.source], args.batch, taken_repos, rng)}
         excluded = ', '.join(p.stem for p in args.exclude) or 'none'
+        source = '' if args.source == 'train' else f' from the {args.source} split'
     for name, part in parts.items():
         how = (
-            f'one task per repo, repos of {excluded} skipped, '
+            f'one task per repo{source}, repos of {excluded} skipped, '
             f'random.Random("{args.seed}:{name}"): {name}'
             if args.batch
             else name
