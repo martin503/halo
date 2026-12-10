@@ -1,6 +1,7 @@
+import random
 from pathlib import Path
 
-from vtc.tasks.swe_rebench import ManifestRow, parse_task, split_pool, training_pool
+from vtc.tasks.swe_rebench import ManifestRow, batch, parse_task, split_pool, training_pool
 
 FIXTURE = Path(__file__).parents[1] / 'fixtures/swe_rebench/0b01001001__spectree-64'
 
@@ -74,3 +75,20 @@ def test_split_is_disjoint_holds_out_whole_repos_and_pilots_one_task_per_repo() 
         'pilot_in_train': True,
         'pilot_one_per_repo': True,
     }
+
+
+def test_batch_takes_one_task_per_untaken_repo_with_the_train_v1_share() -> None:
+    # 8 repos with 2 tasks each; half the repos are V1, so a batch of 4 holds 2 V1 and 2 V2 tasks.
+    train = [
+        _row(f'r{i}-{j}', f'o/r{i}', source='swe-rebench-v1' if i < 4 else 'swe-rebench-v2')
+        for i in range(8)
+        for j in range(2)
+    ]
+    chosen = batch(train, 4, taken_repos={'o/r0', 'o/r4'}, rng=random.Random(3))
+    result = {
+        'size': len(chosen),
+        'one_per_repo': len({r.repo for r in chosen}) == len(chosen),
+        'avoids_taken': not {r.repo for r in chosen} & {'o/r0', 'o/r4'},
+        'v1': sum(r.source == 'swe-rebench-v1' for r in chosen),
+    }
+    assert result == {'size': 4, 'one_per_repo': True, 'avoids_taken': True, 'v1': 2}

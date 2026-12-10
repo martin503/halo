@@ -149,24 +149,51 @@ def split_pool(pool: list[ManifestRow], seed: int) -> dict[str, list[ManifestRow
 
 
 def pilot(train: list[ManifestRow], rng: random.Random) -> list[ManifestRow]:
-    one_per_repo: dict[str, ManifestRow] = {}
-    for r in rng.sample(train, len(train)):
-        one_per_repo.setdefault(r.repo, r)
-    candidates = list(one_per_repo.values())
-    v1_share = sum(r.source == 'swe-rebench-v1' for r in train) / len(train)
-    n_v1 = round(PILOT_TASKS * v1_share)
+    return one_per_repo(train, PILOT_TASKS, v1_share(train), rng)
+
+
+def batch(
+    train: list[ManifestRow], n: int, taken_repos: set[str], rng: random.Random
+) -> list[ManifestRow]:
+    """`n` training tasks, one per repo and none from `taken_repos` (repos of earlier batches),
+    V1 and V2 in the train split's proportion."""
+    rows = [r for r in train if r.repo not in taken_repos]
+    chosen = one_per_repo(rows, n, v1_share(train), rng)
+    assert len(chosen) == n, f'only {len(chosen)} of {n} tasks: too few untaken repos per source'
+    return chosen
+
+
+def one_per_repo(
+    rows: list[ManifestRow], n: int, share_v1: float, rng: random.Random
+) -> list[ManifestRow]:
+    first: dict[str, ManifestRow] = {}
+    for r in rng.sample(rows, len(rows)):
+        first.setdefault(r.repo, r)
+    candidates = list(first.values())
+    n_v1 = round(n * share_v1)
     v1 = [r for r in candidates if r.source == 'swe-rebench-v1'][:n_v1]
-    v2 = [r for r in candidates if r.source != 'swe-rebench-v1'][: PILOT_TASKS - n_v1]
+    v2 = [r for r in candidates if r.source != 'swe-rebench-v1'][: n - n_v1]
     return sorted(v1 + v2, key=lambda r: r.instance_id)
 
 
+def v1_share(rows: list[ManifestRow]) -> float:
+    return sum(r.source == 'swe-rebench-v1' for r in rows) / len(rows)
+
+
 def main() -> None:
-    """Write the pool's train / validation / pilot subsets as configs/tasks/*.yaml."""
+    """Write the pool's train / validation / pilot subsets as configs/tasks/*.yaml, or with
+    `--batch N --name X --exclude ...` only a batch of N training tasks from repos the excluded
+    subsets don't use."""
     logger.remove()
     logger.add(sys.stderr)
     parser = argparse.ArgumentParser()
     parser.add_argument('--seed', type=int, required=True)
     parser.add_argument('--out', type=Path, required=True, help='e.g. configs/tasks')
+    parser.add_argument('--batch', type=int, help='write only a batch of this many train tasks')
+    parser.add_argument('--name', help='the batch subset is swe-rebench-v2.1-<name>')
+    parser.add_argument(
+        '--exclude', type=Path, nargs='*', default=[], help='subsets whose repos to skip'
+    )
     args = parser.parse_args()
     from datasets import Dataset  # heavy; only this entry point needs it
     from huggingface_hub import hf_hub_download
@@ -178,7 +205,20 @@ def main() -> None:
     logger.info(
         f'manifest {len(rows)} tasks, pool {len(pool)}, repos {len({r.repo for r in pool})}'
     )
+    if args.batch:
+        assert args.name, '--batch needs --name'
+        taken = {r.instance_id for path in args.exclude for r in _subset_rows(path, rows)}
+        taken_repos = {r.repo for r in rows if r.instance_id in taken}
+        rng = random.Random(f'{args.seed}:{args.name}')
+        parts = {args.name: batch(parts['train'], args.batch, taken_repos, rng)}
+        excluded = ', '.join(p.stem for p in args.exclude) or 'none'
     for name, part in parts.items():
+        how = (
+            f'one task per repo, repos of {excluded} skipped, '
+            f'random.Random("{args.seed}:{name}"): {name}'
+            if args.batch
+            else name
+        )
         subset = {
             'id': f'swe-rebench-v2.1-{name}',
             'dataset': REPO,
@@ -186,13 +226,20 @@ def main() -> None:
             'selection': (
                 f'vtc.tasks.swe_rebench.split_pool(seed={args.seed}) of the training pool '
                 '(Python, licence not custom-check-github, outside SWE-bench Verified repos, no '
-                f'quality flag): {name}'
+                f'quality flag): {how}'
             ),
             'revision': REVISION,
             'instance_ids': [r.instance_id for r in part],
         }
         (args.out / f'{subset["id"]}.yaml').write_text(yaml.safe_dump(subset, sort_keys=False))
         logger.info(f'{name}: {len(part)} tasks from {len({r.repo for r in part})} repos')
+
+
+def _subset_rows(path: Path, rows: list[ManifestRow]) -> list[ManifestRow]:
+    ids = set(yaml.safe_load(path.read_text())['instance_ids'])
+    found = [r for r in rows if r.instance_id in ids]
+    assert len(found) == len(ids), f'{path}: {len(ids) - len(found)} instances not in the manifest'
+    return found
 
 
 if __name__ == '__main__':
