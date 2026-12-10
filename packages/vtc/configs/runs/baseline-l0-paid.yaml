@@ -1,0 +1,23 @@
+id: baseline-l0-paid
+# Phase 2 text-mode baseline: mini-swe-agent 2.4.6 (swebench.yaml + swebench_modal.yaml) with Inkling-2-Mini
+# on Tinker's paid variant (262,144-token context), effort high, past thinking kept. See PLAN.md Phase 2.
+tasks: configs/tasks/swebench-verified-100.yaml
+level: L0
+render_config: null
+model: thinkingmachines/Inkling-2-Mini:peft:262144
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 3300
+workers: 8
+sandbox:
+  cpu: 1.0
+  memory_mib: 2048
+  runtime_timeout_seconds: 3600
+prices:
+  input: 0.15
+  cached_input: 0.015
+  output: 0.50
+  source: "third-party reports of Tinker's price page, 2026-11; not from Tinker's bill"

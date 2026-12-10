@@ -1,0 +1,36 @@
+# Small as teacher at W = 8 (PLAN.md decision log, 2026-12-09): old turns packed 7 at a time as
+# stitch pages (12 px / 1.25, blue [N:K], red fill); SWE-rebench V2.1 pilot (50 training tasks);
+# Inkling-2-Small on Nebius Token Factory (fp4, its native precision), context capped at 95,000
+# tokens so every SFT row trains on 2x H200. Daytona, network blocked.
+id: pilot50-small-w8-nebius
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.NebiusBlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+tasks: configs/tasks/swe-rebench-v2.1-pilot50.yaml
+model: thinkingmachines/Inkling-2-Small
+provider: nebius
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 7200
+workers: 16
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 7500
+  block_network: true
+  task_env: true
+prices:
+  input: 0.30
+  cached_input: 0.06
+  output: 1.00
+  source: "Nebius Token Factory /v1/models pricing, thinkingmachines/Inkling-2-Small (per 1M tokens), checked 2026-12-09"

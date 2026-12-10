@@ -1,6 +1,7 @@
 import functools
 import json
 import math
+import os
 import shlex
 import time
 import traceback
@@ -32,6 +33,7 @@ from tqdm import tqdm
 
 from vtc.agent import daytona_sandbox
 from vtc.agent.daytona_sandbox import delete_labeled_sandboxes
+from vtc.agent.proxy import route_daytona_through_proxy
 from vtc.agent.records import TaskRecord
 from vtc.agent.run import (
     PACKAGE_ROOT,
@@ -174,6 +176,8 @@ def grade(
         return record
 
     new = [save(t, Outcome('empty_patch', None, None)) for t in todo if not t.patch.strip()]
+    if backend == 'daytona' and route_daytona_through_proxy(os.environ):
+        logger.info('Daytona requests through the configured proxy')
     if to_test:
         graders = task_graders(subset, [t.instance_id for t in to_test])
         try:

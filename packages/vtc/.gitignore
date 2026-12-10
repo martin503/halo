@@ -6,8 +6,8 @@ experiments/**
 
 # Raw run records (per-task JSON, trajectories) and built datasets go to HF Hub, not git.
 # Committed summaries live in results/.
-runs/
-data/
+/runs/
+/data/
 
 # Render cache (content-hash keyed pages)
 .render_cache/
