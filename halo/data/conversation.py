@@ -20,6 +20,9 @@ UNSUPPORTED_MEDIA_PART_TYPES = frozenset(
 TEXT_PART_TYPES = (None, "text", "thinking")
 # The config knobs naming a dataset column whose per-row cell a chat template reads.
 TEMPLATE_COLUMN_KNOBS = ("tools_field", "reasoning_effort_field")
+# OpenAI's per-message loss weight, on an assistant message only: at 0 the message stays in the context and trains no
+# token, at 1 or absent it trains.
+MESSAGE_WEIGHT_KEY = "weight"
 
 
 def resolve_json_value(value):
@@ -152,6 +155,52 @@ def reject_image_content(conversation: Any, source: str) -> None:
             f"placeholder tokens with no data behind them or vanish with no error, so the run would train blind to "
             f"them. Write text parts or plain strings, or for images use {{'type': 'image'}} parts or an images column "
             f"on the VLM path."
+        )
+
+
+def _weighted_messages(conversation: Any) -> list[tuple[int, dict]]:
+    """``(position, message)`` of each message carrying a weight; Arrow's null padding of a key a sibling message
+    carries is none."""
+    conversation = resolve_json_value(conversation)
+    if not isinstance(conversation, list):
+        return []
+    return [
+        (position, message)
+        for position, message in enumerate(conversation)
+        if isinstance(message, dict) and message.get(MESSAGE_WEIGHT_KEY) is not None
+    ]
+
+
+def reject_message_weights(conversation: Any, source: str) -> None:
+    """Refuse a weighted message on a path that trains every assistant turn, where a weight-0 turn would train."""
+    weighted = _weighted_messages(conversation)
+    if weighted:
+        position, message = weighted[0]
+        raise ValueError(
+            f"{source} carries '{MESSAGE_WEIGHT_KEY}' on message {position} (role '{message.get('role')}'), and this "
+            f"path trains every assistant turn, so a turn weighted 0 would train. Only the runtime VLM path applies "
+            f"message weights: drop the key, or train these rows there."
+        )
+
+
+def validate_message_weights(conversation: list[dict[str, Any]]) -> None:
+    """Raise on a weight other than the integer 0 or 1, a weight on a message other than the assistant's, and a
+    conversation whose every assistant message weighs 0, which trains nothing. No value is coerced: ``true`` and
+    ``0.0`` raise too."""
+    weighted = _weighted_messages(conversation)
+    for position, message in weighted:
+        weight = message[MESSAGE_WEIGHT_KEY]
+        if message.get("role") != "assistant" or type(weight) is not int or weight not in (0, 1):
+            raise ValueError(
+                f"Message {position} (role '{message.get('role')}') of a row carries {MESSAGE_WEIGHT_KEY}={weight!r}. "
+                f"A weight is the integer 0 or 1 on an assistant message, 0 keeping it in the context untrained. Fix "
+                f"the row's weights."
+            )
+    assistant = [message for message in conversation if message.get("role") == "assistant"]
+    if weighted and all(message.get(MESSAGE_WEIGHT_KEY) == 0 for message in assistant):
+        raise ValueError(
+            f"Every one of a row's {len(assistant)} assistant messages carries {MESSAGE_WEIGHT_KEY}=0, so the row "
+            f"trains nothing. Weigh the turn it should train 1, or drop the row."
         )
 
 

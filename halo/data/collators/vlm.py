@@ -11,10 +11,18 @@ import torch
 from halo.data.completion_spans import (
     PADDED_SPAN_POLICY,
     build_training_labels,
+    mask_spans_within_ranges,
     reject_untrainable_completions,
+    resolve_completion_spans,
     resolve_span_bounds,
 )
-from halo.data.turn_markers import TEXT_PROBE_CONVERSATIONS, reject_missing_response_marker, resolve_eos_token_ids
+from halo.data.conversation import MESSAGE_WEIGHT_KEY
+from halo.data.turn_markers import (
+    TEXT_PROBE_CONVERSATIONS,
+    reject_missing_response_marker,
+    resolve_eos_token_ids,
+    tokenize_response_template,
+)
 from halo.data.vlm_render import (
     VLM_GRID_COLUMNS,
     VLM_OUTPUT_FEATURES,
@@ -22,6 +30,7 @@ from halo.data.vlm_render import (
     render_vlm_text,
     render_vlm_training_text,
     resolve_image_token_ids,
+    resolve_unweighted_ranges,
     run_vlm_processor,
     vlm_row_template_kwargs,
 )
@@ -92,15 +101,19 @@ class VLMDataCollator:
         return self._collate(examples, lambda example: example.get("history", []), "batch")
 
     def _collate(self, examples, history_of: Callable[[dict[str, Any]], list], subject: str):
-        """The processed batch with its labels, and a prefix-LM model's ``token_type_ids``."""
-        batch = self._process_batch(examples, history_of, subject)
+        """The processed batch with its labels, those of weight-0 assistant messages masked, and a prefix-LM model's
+        ``token_type_ids``."""
+        histories = [history_of(example) for example in examples]
+        texts = [self._render(history, example) for history, example in zip(histories, examples, strict=True)]
+        batch = self._process_batch(examples, texts, subject)
         batch["labels"] = self._build_labels(batch["input_ids"], batch.get("attention_mask"))
+        self._mask_unweighted_messages(batch, histories, texts, examples)
         if self.prefix_lm:
             self._mask_appended_newline(batch)
             batch["token_type_ids"] = prefix_lm_token_type_ids(batch["labels"])
         return batch
 
-    def _process_batch(self, examples, history_of: Callable[[dict[str, Any]], list], subject: str):
+    def _process_batch(self, examples, texts: list[str], subject: str):
         """Refuses an over-length sequence: truncating would desync expanded image placeholders from the vision
         tensors, and a runtime batch cannot drop rows without desyncing DP ranks."""
         if self.prefix_lm and not all(example.get("images") for example in examples):
@@ -111,7 +124,6 @@ class VLMDataCollator:
                 f"splices <bos> into such a row's text. Drop the text-only rows from the image dataset, or train "
                 f"them in a separate text-only run."
             )
-        texts = [self._render(history_of(example), example) for example in examples]
         row_images = [example.get("images") or () for example in examples]
         batch = run_vlm_processor(self.processor, texts, row_images, padding=True)
         reject_over_length_vlm_batch(batch, self.max_length, subject)
@@ -120,6 +132,39 @@ class VLMDataCollator:
     def _render(self, history: list[dict[str, Any]], example: dict[str, Any]) -> str:
         return render_vlm_training_text(
             self.processor, self.tokenizer, history, self.eos_token_ids, **vlm_row_template_kwargs(example)
+        )
+
+    def _mask_unweighted_messages(self, batch, histories: list[list], texts: list[str], examples) -> None:
+        """Mask every completion span of a row's weight-0 assistant messages, read off its rendered text."""
+        attention_mask = batch.get("attention_mask")
+        for row, (history, text, example) in enumerate(zip(histories, texts, examples, strict=True)):
+            ranges = resolve_unweighted_ranges(self.processor, history, text, **vlm_row_template_kwargs(example))
+            if not ranges:
+                continue
+            if not self.train_on_completions_only:
+                raise ValueError(
+                    f"A row weighs an assistant message 0 under train_on_completions_only: false, which trains every "
+                    f"token of the row. Set train_on_completions_only: true (with assistant_message_template) for "
+                    f"'{MESSAGE_WEIGHT_KEY}' to hold, or drop the key."
+                )
+            reference = self.tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
+            mask_spans_within_ranges(
+                batch["labels"][row],
+                batch["input_ids"][row],
+                None if attention_mask is None else attention_mask[row],
+                (reference["input_ids"], reference["offset_mapping"]),
+                ranges,
+                self._resolve_spans,
+            )
+
+    def _resolve_spans(self, sequence: list[int]) -> tuple[list[int], list[int]]:
+        """The completion spans :meth:`_build_labels` trains in ``sequence``."""
+        return resolve_completion_spans(
+            sequence,
+            tokenize_response_template(self.response_prompt_template, self.tokenizer),
+            self.eos_token_ids,
+            span_bounds=self.span_bounds,
+            **self._COMPLETION_SPAN_POLICY,
         )
 
     def _mask_appended_newline(self, batch) -> None:

@@ -1,6 +1,6 @@
 """Completion spans: the marker-to-terminator search within one turn, its restart after a block the template writes
 into the model's own turn, its run through a turn written in segments, the named span policies, the labels built over
-them, and the refusal of a setup that would train nothing."""
+them and masked within character ranges of the rendered text, and the refusal of a setup that would train nothing."""
 
 import warnings
 from collections.abc import Callable, Sequence
@@ -407,6 +407,51 @@ def mask_batch_to_completion_spans(
         batch["labels"][batch["labels"] == token_id] = LABEL_IGNORE_INDEX
 
     return batch
+
+
+def _span_tokens(sequence: list[int], start: int, end: int) -> tuple[int, ...] | None:
+    return None if end == -1 else tuple(sequence[start : end + 1])
+
+
+def mask_spans_within_ranges(
+    labels: torch.Tensor,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    reference: tuple[list[int], list[tuple[int, int]]],
+    char_ranges: list[tuple[int, int]],
+    resolve_spans: Callable[[list[int]], tuple[list[int], list[int]]],
+) -> None:
+    """Mask, in one row's ``labels`` over ``input_ids``, each span ``resolve_spans`` finds in the row's real tokens
+    whose twin lies within one of ``char_ranges`` of the text the row was rendered from. ``reference`` is that text's
+    own tokenization, ids and character offsets, whose k-th span is the twin of the row's k-th, since a processor's
+    image expansion writes no marker or terminator. A twin holding other tokens raises, as does a span reaching across
+    a range's edge: only its closing token may lie past it, as a template can close a turn with the next one's
+    opener."""
+    lo, hi = _real_token_bounds(input_ids, attention_mask)
+    sequence = input_ids[lo:hi].tolist()
+    reference_ids, offsets = reference
+    spans = list(zip(*resolve_spans(sequence), strict=True))
+    twins = list(zip(*resolve_spans(reference_ids), strict=True))
+    if [_span_tokens(sequence, *span) for span in spans] != [_span_tokens(reference_ids, *twin) for twin in twins]:
+        raise ValueError(
+            f"A row's ids hold {len(spans)} completion spans and the tokenization of its rendered text {len(twins)}, "
+            f"or a pair of them holds different tokens: the processor rewrote tokens of an assistant turn (an image "
+            f"inside one, say), so which message a span belongs to cannot be read off the text. Drop the message "
+            f"weights from these rows."
+        )
+    for (start, end), (twin_start, twin_end) in zip(spans, twins, strict=True):
+        if end == -1:
+            continue
+        first, last = offsets[twin_start][0], offsets[max(twin_start, twin_end - 1)][1]
+        if any(lower <= first and last <= upper for lower, upper in char_ranges):
+            labels[lo + start : lo + end + 1] = LABEL_IGNORE_INDEX
+        elif any(first < upper and lower < last for lower, upper in char_ranges):
+            raise ValueError(
+                f"A completion span covering characters {first}-{last} of a row's render reaches across the edge of "
+                f"a run of weight-0 assistant messages {char_ranges}: the chat template writes a weight-0 message and "
+                f"a trained one into one span, with no terminator between them, so neither weight could hold. Put "
+                f"another role's message between them, or drop the message weights from these rows."
+            )
 
 
 def build_training_labels(

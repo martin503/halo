@@ -514,3 +514,27 @@ full-label collators (`DataCollatorWithPacking`, `DataCollatorForCausalLMWithPad
 real EOS from `input_ids` at every real position after the parent collator's value-based masking
 (`collate_preserving_precomputed_labels`). Offline-precomputed `labels` pass through untouched, since
 their baked `-100` spans are authoritative.
+
+### Message weights
+
+The VLM collators (`VLMDataCollator` and the self-distillation one built on it) mask every completion span of an
+assistant message weighted `0` ([the row format](dataset-formats.md#message-weights)). Spans come from the token
+search above, which can cut one message into several spans or run one span through several segments, so a span is
+placed by the text, not by counting messages. The masking runs in four steps:
+
+1. Each run of weight-0 assistant messages that no trained assistant message interrupts is one character range of the
+   rendered row. It runs from the first message's start to the start of the message after the last, so the other
+   roles' messages between them belong to it. A message starts where the render of the messages before it ends, and
+   that render must open the row's render. A template that rewrites a turn once a later one follows (Qwen3 drops the
+   reasoning of turns before the last user message) raises (`resolve_unweighted_ranges`, `halo/data/vlm_render.py`).
+2. The rendered text is tokenized on its own, with character offsets, and searched under the collator's span policy
+   and bounds.
+3. The k-th span of that tokenization is the k-th of the processor's ids, since image expansion writes no marker or
+   terminator. A pair holding different tokens raises, as an image inside an assistant turn would cause.
+4. A span inside a range is masked, its closing token included. Only that closing token may lie past the range's end,
+   as a template can close a turn with the next message's opener. A span reaching across an edge raises: the template
+   joined a weight-0 and a trained message with no terminator between them (`mask_spans_within_ranges`).
+
+A weighted row costs at most two prefix renders per range and one extra tokenization; a row with no weight-0 message
+renders and tokenizes nothing extra. On Inkling-2-Mini a weight-0 turn loses its reasoning segment, its tool-call segments and its
+`<|content_model_end_sampling|>`, and every other token keeps its unweighted label (`tests/cpu/data/test_vlm_message_weights.py`).

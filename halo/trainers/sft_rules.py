@@ -138,5 +138,6 @@ def reject_unsupported_vlm_sft_options(args, sft_config, *, preprocessed: bool) 
         raise ValueError("packing / padding_free are not supported for VLM training (images cannot be packed).")
     if args.train_on_last_assistant_only:
         raise ValueError(
-            "train_on_last_assistant_only is not implemented on the VLM path (all assistant turns train)."
+            "train_on_last_assistant_only is not implemented on the VLM path (all assistant turns train). Give the "
+            "assistant messages that should not train 'weight': 0 instead."
         )

@@ -37,6 +37,7 @@ COMMAND_A_PLUS = "CohereLabs/command-a-plus-05-2026-bf16"
 ZAYA_8B = "Zyphra/ZAYA1-8B"
 STEP3P7_FLASH = "stepfun-ai/Step-3.7-Flash"
 INKLING_SMALL = "thinkingmachines/Inkling-Small"
+INKLING_2_MINI = "thinkingmachines/Inkling-2-Mini"
 MUSE_GLIMMER_30B = "meta-models/Muse-Glimmer-30B"
 # The public bf16 mirror of meta-models/Muse-Spark-Open-816B-A42B, which is gated.
 MUSE_SPARK_OPEN = "unsloth/Muse-Spark-Open-816B-A42B"
@@ -1029,6 +1030,7 @@ QWEN3_VL_2B = "Qwen/Qwen3-VL-2B-Instruct"
 PINNED_REVISIONS = {
     BAILING_MOE_LING_MINI: "a810f6416bc4e1e29c9d7f271dd2fa7e56e71eab",
     GLM5_3_FLASH: "46a050bec13002ad29ee795c16e61cf4fa3c4a9c",
+    INKLING_2_MINI: "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
     MUSE_GLIMMER_30B: "1297fd7dfeac4598948a5d15886968435c81c2b7",
     MUSE_SPARK_OPEN: "49cade7b0c6ed297f0434229ac67eea5f9ae1220",
     QWEN2_5_VL_3B: "66285546d2b821cf421d4f5eb2576359d3770cd3",

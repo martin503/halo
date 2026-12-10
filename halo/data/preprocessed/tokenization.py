@@ -20,7 +20,12 @@ from halo.data.completion_spans import (
     mask_batch_to_completion_spans,
     resolve_span_bounds,
 )
-from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
+from halo.data.conversation import (
+    TEMPLATE_COLUMN_KNOBS,
+    reject_message_weights,
+    reject_unsupported_media_parts,
+    resolve_json_value,
+)
 from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map, resolve_map_num_proc
 from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
 from halo.data.pipeline.text_rows import build_chat_row_processor, build_text_row_processor, text_render_kwargs
@@ -318,9 +323,11 @@ def tokenize_vlm_row(
 ) -> dict[str, Any]:
     """Through the runtime VLM path's own builder and renderer, so it tokenizes as an untouched run renders it, its
     last assistant turn closed against ``eos_token_ids`` alike. An empty, over-length or bad-data row becomes the
-    all-None row, Arrow-safe because the map pins ``VLM_OUTPUT_FEATURES``. A media part no collator feeds raises
-    instead: dropping it would leave an artifact looking whole with those rows gone."""
+    all-None row, Arrow-safe because the map pins ``VLM_OUTPUT_FEATURES``. A media part no collator feeds and a message
+    weight, which the bake does not apply, raise instead: dropping the row would leave an artifact looking whole with
+    those rows gone."""
     reject_unsupported_media_parts(example.get(config.conversation_field), "A row of this VLM bake")
+    reject_message_weights(example.get(config.conversation_field), "A row of this VLM bake")
     try:
         raw_conversation = resolve_json_value(example.get(config.conversation_field))
         if not raw_conversation:

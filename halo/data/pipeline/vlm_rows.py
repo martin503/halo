@@ -15,6 +15,7 @@ from halo.data.conversation import (
     resolve_json_value,
     resolve_row_reasoning_effort,
     template_column_kwargs,
+    validate_message_weights,
 )
 from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map
 from halo.data.pipeline.rejected_rows import dataset_total_size, report_rejected_rows
@@ -94,15 +95,16 @@ def build_vlm_history(
     model_supports_system_role: bool = True,
 ) -> tuple[list[dict[str, Any]], list[Image.Image]]:
     """Shared by the runtime row map and the offline tokenizer. An empty conversation passes through; ``None`` or a
-    non-JSON string raises as a malformed column."""
+    non-JSON string raises as a malformed column, as do malformed message weights (:func:`validate_message_weights`)."""
     conversation = resolve_json_value(raw_conversation)
     if conversation is None or isinstance(conversation, str):
         raise ValueError(
             f"The conversation column holds a string that is not a valid JSON conversation: {conversation}"
         )
-
+    messages = normalize_vlm_conversation(conversation, images)
+    validate_message_weights(messages)
     return extract_conversation_images(
-        normalize_vlm_conversation(conversation, images),
+        messages,
         system_prompt=system_prompt,
         model_supports_system_role=model_supports_system_role,
     )

@@ -14,6 +14,7 @@ from halo.data.conversation import (
     has_wire_form_arguments,
     parse_tool_call_arguments,
     reject_image_content,
+    reject_message_weights,
     resolve_row_tools,
 )
 from halo.data.turn_markers import lacks_terminator
@@ -244,6 +245,7 @@ def render_conversation(
     its own. BOS stays as rendered: :func:`tokenize_rendered` owns the specials, and gemma-4's template emits a BOS its
     post-processor does not add."""
     reject_image_content(conversation, f"conversation_field '{conversation_field}'")
+    reject_message_weights(conversation, f"conversation_field '{conversation_field}'")
     conversation = fold_system_into_conversation(conversation, system_prompt, model_supports_system_role)
     return render_chat_template(
         tokenizer,

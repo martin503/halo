@@ -1,5 +1,6 @@
-"""VLM render primitives: the chat render, the processor call, the over-length refusal, image decoding and
-the placeholder token ids, shared by every VLM path so a runtime batch and an offline bake tokenize alike."""
+"""VLM render primitives: the chat render and where its weight-0 messages lie, the processor call, the over-length
+refusal, image decoding and the placeholder token ids, shared by every VLM path so a runtime batch and an offline bake
+tokenize alike."""
 
 import base64
 import dataclasses
@@ -20,6 +21,7 @@ from halo.data.conversation import (
     IMAGE_PART_PAYLOAD_KEY,
     IMAGE_PART_SOURCE_KEYS,
     IMAGE_PART_TYPE,
+    MESSAGE_WEIGHT_KEY,
     fold_system_into_conversation,
     reject_unsupported_media_parts,
 )
@@ -60,10 +62,16 @@ def vlm_row_template_kwargs(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _decode_message_fields(message: dict[str, Any]) -> dict[str, Any]:
-    """The message with the keys :func:`_encode_message_fields` folded restored; a mapped row's null slot drops."""
-    fields = message.get(MESSAGE_FIELDS_KEY)
+    """The message with the keys :func:`_encode_message_fields` folded restored but its loss weight, which no template
+    may render; a mapped row's null slot drops."""
+    fields = json.loads(message.get(MESSAGE_FIELDS_KEY) or "{}")
     restored = {key: value for key, value in message.items() if key != MESSAGE_FIELDS_KEY}
-    return {**restored, **json.loads(fields)} if fields else restored
+    return {**restored, **{key: value for key, value in fields.items() if key != MESSAGE_WEIGHT_KEY}}
+
+
+def _message_weight(message: dict[str, Any]) -> Any:
+    """The loss weight a history message folded among its fields, ``None`` where it carries none."""
+    return json.loads(message.get(MESSAGE_FIELDS_KEY) or "{}").get(MESSAGE_WEIGHT_KEY)
 
 
 def _as_text_part(message: dict[str, Any]) -> dict[str, Any]:
@@ -108,6 +116,52 @@ def render_vlm_training_text(
         )
         text += tokenizer.convert_ids_to_tokens(closer)
     return text
+
+
+def _message_edge(processor, history: list[dict[str, Any]], count: int, text: str, template_kwargs: dict) -> int:
+    """Where the message after ``history``'s first ``count`` starts in ``text``, the whole history's training render:
+    the length of the render of those messages, which must open ``text``."""
+    if count == 0:
+        return 0
+    if count == len(history):
+        return len(text)
+    prefix = render_vlm_text(processor, history[:count], **template_kwargs)
+    if not text.startswith(prefix):
+        raise ValueError(
+            f"The chat template renders a row's first {count} messages as text that does not open the render of the "
+            f"whole row: it rewrites a turn once a later one follows (dropping the reasoning of turns before the last "
+            f"user message, say), so where a weighted message lies in the render cannot be read. Drop the "
+            f"'{MESSAGE_WEIGHT_KEY}' keys from these rows, or train under a template that renders each turn alike "
+            f"whatever follows it."
+        )
+    return len(prefix)
+
+
+def resolve_unweighted_ranges(
+    processor, history: list[dict[str, Any]], text: str, **template_kwargs
+) -> list[tuple[int, int]]:
+    """The character ranges of ``text``, ``history``'s training render, that its weight-0 assistant messages hold: one
+    per run of them that no trained assistant message interrupts, from the start of the run's first message to the start
+    of the message after its last (the end of ``text`` after the row's last message), the other roles' messages
+    between them included. Empty for a row weighing no message 0."""
+    runs: list[list[int]] = []
+    previous_unweighted = False
+    for index, message in enumerate(history):
+        if message["role"] != "assistant":
+            continue
+        unweighted = _message_weight(message) == 0
+        if unweighted and previous_unweighted:
+            runs[-1][1] = index
+        elif unweighted:
+            runs.append([index, index])
+        previous_unweighted = unweighted
+    return [
+        (
+            _message_edge(processor, history, first, text, template_kwargs),
+            _message_edge(processor, history, last + 1, text, template_kwargs),
+        )
+        for first, last in runs
+    ]
 
 
 def apply_image_pixel_bounds(processor, min_pixels: int | None, max_pixels: int | None) -> None:

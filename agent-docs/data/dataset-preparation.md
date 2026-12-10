@@ -134,7 +134,8 @@ vision placeholders expanded, `attention_mask`, `labels` (image tokens masked to
 `pixel_values` (float16 bytes), `pixel_values_shape`, and the patch grid (`image_grid_thw`, or `image_grid_hw` on Nemotron-H).
 
 A row carrying a video or audio part raises, since no collator feeds one and a dropped row would leave an
-artifact that looks whole.
+artifact that looks whole. So does a message carrying a `weight`, which only the runtime VLM path applies
+([SFT-VLM → Message weights](dataset-formats.md#message-weights)); the text bake refuses one too.
 
 Two combinations raise and point at the runtime VLM path: `--is_vlm` with `--tools_field`,
 `--reasoning_effort_field` or `--interleaved_thinking` (the offline render would diverge from the runtime

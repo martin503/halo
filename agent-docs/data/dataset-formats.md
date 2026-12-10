@@ -207,6 +207,18 @@ The VLM path refuses an image part with no payload, and every path refuses video
 
 Limitations: packing and padding-free training are not supported on the VLM path (images cannot be packed). Offline pre-processing uses `--is_vlm`, which the Qwen and Gemma 4 processors' image rows do not fit, so those train through this runtime path; see [SFT pre-processing](dataset-preparation.md).
 
+### Message weights
+
+An assistant message may carry OpenAI's `weight`. At `0` the message stays in the row token for token and trains no token; at `1`, or with no `weight`, it trains as usual. A weight-0 turn is the way to keep earlier turns as context, since the VLM path refuses `train_on_last_assistant_only`:
+
+```jsonl
+{"prompt": [{"role": "user", "content": [{"type": "image", "image": "<image_data>"}, {"type": "text", "text": "Fix the test."}]}, {"role": "assistant", "content": "", "reasoning_content": "List the files.", "tool_calls": [{"type": "function", "function": {"name": "bash", "arguments": {"command": "ls"}}}], "weight": 0}, {"role": "tool", "name": "bash", "content": "a.py"}, {"role": "assistant", "content": "Done."}]}
+```
+
+The row map raises, naming the message, on a weight other than the integer `0` or `1` (`true` and `0.0` included), on a weight on any other role's message, and on a row whose every assistant message weighs `0`, which would train nothing. A `null` weight, which Arrow writes for a message that lacks the key, is none. No chat template sees the key.
+
+Only the runtime VLM path (SFT and self-distillation) applies weights, and only with `train_on_completions_only: true`. The text pipeline (padded, packed, padding-free and tree rows, text self-distillation, the offline chat bake) and the offline `--is_vlm` bake refuse a row carrying one, since they would train its weight-0 turns. How the collator finds a weighted message's tokens: [Collators → Message weights](collators.md#message-weights).
+
 ### Training rows on a chat server
 
 vLLM 0.32.0's `/v1/chat/completions` answers a training row's image part with HTTP 400 (`Unsupported chat content part type: 'image'`). It takes an image as `{"type": "image_url", "image_url": {"url": ...}}`, where the URL is an `http(s)` URL the server downloads, a `data:` URI, or a `file://` path under the directory the server names in `--allowed-local-media-path`. A bare path is refused.
