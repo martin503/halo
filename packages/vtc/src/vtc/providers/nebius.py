@@ -13,8 +13,10 @@ from loguru import logger
 # images unresized; past thinking kept when sent as `reasoning_content`.
 URL = 'https://api.tokenfactory.nebius.com/v1/chat/completions'
 API_KEY_ENV = 'NEBIUS_TF_API_KEY'
-RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
-BACKOFF_SECONDS = (5, 15, 30, 60, 120, 240)
+# 529 ("System is overloaded") came in bursts of several minutes on 2026-12-10, so the backoff
+# spans about 16 minutes.
+RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+BACKOFF_SECONDS = (5, 15, 30, 60, 120, 240, 480)
 
 type Message = dict[str, Any]
 
@@ -73,14 +75,20 @@ class NebiusClient:
     same exception as the Tinker bridge).
     """
 
-    def __init__(self) -> None:
-        self._http = httpx.Client(timeout=1200)
-        self._headers = {'Authorization': 'Bearer ' + os.environ[API_KEY_ENV]}
+    def __init__(
+        self,
+        api_key: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+        backoff: Sequence[float] = BACKOFF_SECONDS,
+    ) -> None:
+        self._http = httpx.Client(timeout=1200, transport=transport)
+        self._headers = {'Authorization': 'Bearer ' + (api_key or os.environ[API_KEY_ENV])}
+        self._backoff = backoff
 
     def chat(self, body: Message) -> Message:
         """The response JSON; retries 408/409/425/429/5xx and transport errors, then raises."""
         problem = ''
-        for attempt, wait in enumerate([*BACKOFF_SECONDS, None]):
+        for attempt, wait in enumerate([*self._backoff, None]):
             try:
                 response = self._http.post(URL, json=body, headers=self._headers)
             except httpx.TransportError as exc:
@@ -97,4 +105,4 @@ class NebiusClient:
                 break
             logger.warning(f'Nebius attempt {attempt + 1} failed ({problem}); retry in {wait} s')
             time.sleep(wait)
-        raise RuntimeError(f'Nebius failed after {len(BACKOFF_SECONDS) + 1} attempts: {problem}')
+        raise RuntimeError(f'Nebius failed after {len(self._backoff) + 1} attempts: {problem}')
