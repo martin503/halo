@@ -47,7 +47,7 @@ from vtc.agent.run import (
     terminate_sandboxes,
 )
 from vtc.tasks import swe_rebench
-from vtc.tasks.swe_rebench import SweRebenchTask, fetch_task
+from vtc.tasks.swe_rebench import SweRebenchTask, fetch_tasks
 
 # swebench 5.0.2's own Modal path is broken (it builds images from scripts its TestSpec no longer
 # has), so `vtc grade` runs the steps of its Docker `run_instance` in sandboxes (Modal or Daytona,
@@ -227,10 +227,9 @@ def task_graders(subset: TaskSubset, instance_ids: Sequence[str]) -> dict[str, G
     for SWE-bench."""
     if subset.dataset == swe_rebench.REPO:
         assert subset.revision is not None, 'the subset validator requires a revision'
-        revision = subset.revision
+        tasks = fetch_tasks(instance_ids, subset.revision)
         return {
-            i: functools.partial(grade_rebench_instance, rebench=fetch_task(i, revision))
-            for i in instance_ids
+            i: functools.partial(grade_rebench_instance, rebench=tasks[i]) for i in instance_ids
         }
     specs = load_test_specs(GRADING_DATASETS[subset.dataset], subset.split, instance_ids)
     return {i: functools.partial(grade_instance, spec=specs[i]) for i in instance_ids}

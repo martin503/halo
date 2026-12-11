@@ -94,6 +94,8 @@ Check that the commit you run contains them.
 
 ## Proposed training config (confirm with the user before running)
 
+**Superseded.** The recipe now locked is in [Locked training recipe](#locked-training-recipe-user-decision-2026-12-11) under Results. This section is the original proposal, kept as written.
+
 Start from `examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml` with the data fields of `../261209_halo_message_weight/configs/weight_len19k.yaml`:
 - **Data fields:** `conversation_field: messages`, `tools_field: tools`, `reasoning_effort_field: effort`, `assistant_message_template: "<|message_model|>"`.
 - **Model:** the model revision pinned; the fused loss on.
@@ -185,7 +187,16 @@ uv run python experiments/261210_sft_mini200/monitor.py out/modal/main_full_stre
 ### Eval setup
 
 - `eval_server.py` (deployed): `vllm serve` on one B200 behind a Modal web endpoint (`https://marcin-mazur-mimuw--vtc-sft-mini200-eval-serve.us-east.modal.run`, `VLLM_API_KEY` from the Modal secret `vllm-eval`), `--max-model-len 98304`, prefix caching, inkling tool and reasoning parsers; the base under its Hub id and every exported `engine/main_*` checkpoint under its directory name. One container at most, scaled to zero after 15 idle minutes (about $10/h while up, upper-bound host rates).
-- Checkpoints are exported with `modal_app.py --only export --checkpoints main_full/checkpoint-<N>` to `engine/main_full-<N>`.
+- Checkpoints are exported with `modal_app.py --only export --max-runs 1 --checkpoints <run dir>/checkpoint-<N>=<name>` (for example `main/checkpoint-65=main_full-65`, `grouped/checkpoint-62=main_grouped-62`) to `engine/<name>`. The name must start with `main_`, because the server loads only those.
+- The server loads adapters only when its container starts, so a new adapter needs a restart (`modal app stop vtc-sft-mini200-eval -y`, then `modal deploy`). Don't restart while a run has requests in flight.
+- **Eval loop as run for checkpoint 65 and grouped 62** (about 10 minutes of boot, then the run):
+  1. Export the checkpoint.
+  2. Run `modal deploy experiments/261210_sft_mini200/eval_server.py`.
+  3. Poll `GET /v1/models` with `Authorization: Bearer $VLLM_API_KEY` until the adapter is listed.
+  4. Run `uv run vtc run configs/runs/easy15-mini-images-w8-vllm-<name>.yaml --seed 1 --max-tasks 15 --allow-dirty`.
+  5. Once the 13 comparison instances are done, stop the run, run `modal app stop vtc-sft-mini200-eval -y`, and delete the leftover Daytona sandbox (label `vtc_run`, instance `django__django-13925`).
+  6. Run `vtc grade` with the same arguments.
+- **Sandboxes:** from checkpoint 65 on, the eval configs use Daytona sandboxes: 2 CPUs, 4 GiB, 10 GiB disk, network blocked, task env (user decision 2026-12-10). They run 13 workers, because the `pilot50-small-w8-nebius-unfinished6h-s1` generation run held 16–17 sandboxes of the org's 300 GiB disk. Under the sandbox's proxy, list Daytona with `vtc.agent.proxy.route_daytona_through_proxy(os.environ)` first, and `Daytona().v0`.
 - `vtc` (src): `provider: vllm` with `vtc.agent.block_model.VllmBlockModel` (OpenAI-style chat at `model_options.url`; records the server's prompt count as `server_prompt_tokens` beside ours). Run configs `configs/runs/easy15-mini-images-w8-vllm-{base,full13}.yaml`: the val100 baseline's settings (W = 8 page images, 95k cap, effort high, 16,384-token replies, 250 steps) on `configs/tasks/swebench-verified-easy15.yaml` (copied from `experiments/261207_render_ladder/`), Modal sandboxes with the network blocked and the task env, 15 workers each.
 
 ### Held-out tasks val100 (added by the data session, 2026-12-10)
@@ -213,6 +224,24 @@ uv run python experiments/261210_sft_mini200/monitor.py out/modal/main_full_stre
 - It was stopped after its first 12 tasks, because Tinker takes about 1.5 s per 1k image tokens on every call.
 - **4/12 resolved, against 8/12 on page text for the same tasks:** easy 4/5 vs 5/5, medium 0/4 vs 3/4, hard 0/3 vs 0/3. On images Mini needs 2–4× the calls, and 8 tasks hit the wall limit at 136–144 calls.
 - It isn't comparable to the vLLM eval above. Base vs adapter on val100 should both run on the vLLM path, giving per-tier, paired results.
+
+### More training rows: batch150 (added by the data session, 2026-12-10)
+
+150 more training tasks (`configs/tasks/swe-rebench-v2.1-batch150.yaml`, one per repo, none from the repos of pilot50, batch200 or val100), generated exactly like mini200: `batch150-mini-pagetext-w8-free-s1` (84 Submitted, 66 ContextOverflow) and `batch150-mini-pagetext-w8-paid150k-s1` on the 66 (55 Submitted, 11 ContextOverflow). Tiers: easy 84 (78 resolved), medium 55 (46 resolved), hard 11. `vtc check`: all 216 ok (informational flags only). Runs at git `deeb5899`, dirty tree (nothing on the Tinker `BlockModel` path); PLAN.md decision log 2026-12-10.
+
+Rows: `uv run python experiments/261210_sft_mini200/build_rows.py batch150` (same builder and checks as mini200; a separate file so `mini200.jsonl` stays as trained) → `out/batch150.jsonl`, `out/batch150_index.jsonl`, `out/batch150_stats.json`:
+
+| | batch150 |
+|---|---|
+| Trajectories (easy / medium) | 124 (78 / 46) |
+| Rows (easy / medium) | 626 (299 / 327) |
+| Tokens: sum / median / p90 / max | 11,936,406 / 17,767 / 30,506 / 46,791 |
+| Rows over 79,991 | 0 |
+| Trained / carried (`weight: 0`) turns | 4,187 / 502 |
+| Pages | 11,042 |
+| File | 2,227,865,131 bytes, sha256 `e7edefd06f9bac3e053ebfc70fcc03b5c79a039c737a8f4adeddc8f5e4646b9d` |
+
+mini200 + batch150 = 324 trajectories, 1,677 rows. The held-out split (`split.py`) was drawn from mini200 only; batch150 tasks share no repo with mini200's or val100's tasks.
 
 ## Results
 
@@ -273,3 +302,175 @@ Question: does training on whole trajectories per optimizer step (as one multi-t
 - Config `configs/main_grouped.yaml`: as `main_full` but `gradient_accumulation_steps` 16, warm-up 10 steps then constant 3e-4 to the end of the epoch (62 steps; no decay, resumable), saves and held-out evals at steps 31 (50%) and 62, no step-0 eval (`main_full`'s 0.5010 on the same rows and base). Checkpoints: `vtc-halo:/runs/261210_sft_mini200/grouped/`. Killed at 3 h if not done (cap $22.98; expected about 2.5 h).
 - Not a clean A/B against `main_full`: the batch size (16 vs 8 rows) and warm-up differ too (user: no need to keep them comparable).
 
+
+#### Grouped run: training result
+
+Launched 2026-12-10 21:31 CET, app `ap-XQvnQXsgyrqvwuLyXQg3Rn`. Same checkout as `main_full` (`4a2bae68` for the experiment scripts, Halo 1.3.0 image). It finished all 62 steps (exit 0) on 1× H200.
+
+| | |
+|---|---|
+| Wall time | 9,045 s, of which 8,844 s training (2 h 27 min); about $19 at the cap's upper-bound rate (estimate) |
+| Throughput | 2,295 tokens/s on average; 16.9M input tokens and 3.86M trained tokens seen |
+| Peak memory | 108.3 GB in training (`nvidia-smi` peak 114.7 GB of 143.8 GB) |
+| Held-out loss (60 rows) | **0.4592 at step 31, 0.4586 at step 62.** `main_full`: 0.5010 base, 0.4653 at 13, 0.4599 at 39, 0.4613 at 65 |
+| Held-out accuracy / entropy | 0.8207 / 0.2573 at 31, 0.8206 / 0.2575 at 62 |
+| Train loss (mean) | steps 1–10: 0.461; 11–31: 0.399; 32–62: 0.410. Train loss is per window, so it moves with the window's trajectories |
+| Grad norm | medians 0.23 / 0.32 / 0.35 over the same spans; 2 steps above 1 (max 1.59 at step 48). `main_full`: median 0.40, 5 steps above 1, max 4.97 |
+
+Checkpoints: `vtc-halo:/runs/261210_sft_mini200/grouped/checkpoint-{31,62}`, both with optimizer and scheduler state. Exported: `engine/main_grouped-31`, `engine/main_grouped-62`. LoRA B norms at 62: experts 23.0 / 24.2 (`down_proj` / `gate_up_proj`), attention 0.86–2.43. At step 31 they were 15.5 / 15.6 and 0.57–1.65.
+
+### easy15 eval of checkpoint 65 and grouped 62 (exploratory: seed 1, dirty tree, one draw each)
+
+- **Configs:** `configs/runs/easy15-mini-images-w8-vllm-{full65,grouped62}.yaml`, the same settings as full13 except Daytona sandboxes and 13 workers (see Eval setup).
+- **Server sessions:** `full65` 22:43–23:47 CET (run from 22:47). `grouped62` 00:05–00:37 (server ready 00:11; all 13 comparison instances done by about 00:35).
+- **Instances:** both stopped with only `django-13925` unfinished. 0 errors.
+- **Grading on Daytona:** `full65` 13/14 graded resolved (`django-11848` unresolved; checks: 14 ok, flags `dirty_tree` 14, `fix_hunting` 7). `grouped62` 12/14 resolved: `django-11848` unresolved, and `sklearn-14710` unresolved because its tests timed out after 1,800 s (checks: 14 ok, `fix_hunting` 2). That timeout is very likely infrastructure, not the patch. The patch is the same as `full65`'s, which graded resolved in minutes; they differ only in a comment and blank lines (both decode `y` with `self.classes_` before the scorer in `_check_early_stopping_scorer`). Under the grading rule a test timeout counts as unresolved, so it stays that way until a regrade.
+- **Cost (estimates):** B200 about 1 h 05 min + 32 min ≈ $16 at the upper host rate; Daytona and grading under $1.
+
+Table from `easy15_compare.py` (records and grades of each run; the first four rows reproduce the checkpoint 13 table exactly), on the 13 instances every run finished:
+
+| Run | Resolved | Calls (median) | Completion tokens (median) | Peak prompt, median |
+|---|---|---|---|---|
+| Mini text L0 | 12/13 | 355 (27) | 115,250 (8,322) | 25,253 |
+| Teacher: Mini page text W = 8 | 12/13 | 318 (23) | 104,936 (7,407) | 27,846 |
+| Mini W = 8 images, base | 12/13 | 713 (52) | 219,839 (14,276) | 17,022 |
+| Checkpoint 13 (`main_full`) | 12/13 | 455 (29) | 172,930 (11,379) | 13,173 |
+| Checkpoint 65 (`main_full`) | 12/13 | 626 (33) | 222,312 (7,301) | 11,425 |
+| **Grouped 62** | 11/13 (12/13 if `sklearn-14710`'s timeout is infrastructure, see below) | **367 (30)** | **89,974 (5,082)** | **11,257** |
+
+Completion tokens per instance (thousands):
+
+| Instance | Text L0 | Teacher | Base | Ckpt 13 | Ckpt 65 | Grouped 62 |
+|---|---|---|---|---|---|---|
+| django-11119 | 6.2 | 4.7 | 10.0 | 4.5 | 4.4 | 4.1 |
+| django-11603 | 14.8 | 7.4 | 14.6 | 7.3 | 5.9 | 10.2 |
+| django-11848 | 13.4 | 11.2 | 12.2 | 11.9 | 60.7 | 9.6 |
+| django-13363 | 7.6 | 8.4 | 18.4 | 15.0 | 49.7 | 12.1 |
+| django-13786 | 11.6 | 7.3 | 21.7 | 13.5 | 14.3 | 11.5 |
+| django-15851 | 5.1 | 4.9 | 4.1 | 3.9 | 3.9 | 7.1 |
+| django-16429 | 8.3 | 9.9 | 12.0 | 7.4 | 7.0 | 3.2 |
+| django-16493 | 17.2 | 5.8 | 50.3 | 25.9 | 10.4 | 5.1 |
+| django-16801 | 7.2 | 9.1 | 16.9 | 11.4 | 7.3 | 3.8 |
+| pytest-7982 | 9.0 | 20.1 | 14.3 | 30.1 | 10.9 | 5.0 |
+| sklearn-14141 | 3.6 | 3.2 | 5.1 | 4.4 | 5.3 | 1.3 |
+| sklearn-14710 | 8.3 | 9.5 | 35.8 | 33.8 | 38.3 | 12.9 |
+| sklearn-15100 | 2.7 | 3.6 | 4.5 | 3.9 | 4.3 | 4.0 |
+
+**Checkpoint 65.** On the median instance it's at the teacher's level (7.3k vs 7.4k), with the smallest context so far. In total it's back at base level, because of three blow-ups: `django-11848` (93 commands), `django-13363` (129) and `sklearn-14710` (108). None hit the token cap or had format errors.
+
+**What the blow-ups are.** `command_mix.py` (free) sorts each bash command into fix_hunt / edit / test / run_py / view / search / git, by regex. Commands, teacher → checkpoint 13 → checkpoint 65:
+
+| Instance | Commands | Fix-hunting | Edit or throwaway probe | Test runs | File views |
+|---|---|---|---|---|---|
+| django-11848 | 24 → 29 → 93 | 0 → 0 → 3 | 3 → 5 → 28 | 1 → 4 → 20 | 12 → 11 → 27 |
+| django-13363 | 27 → 48 → 129 | 0 → 0 → 1 | 3 → 7 → 11 | 3 → 12 → 24 | 15 → 23 → 66 |
+| sklearn-14710 | 27 → 61 → 108 | 0 → 0 → 0 | 2 → 16 → 2 | 0 → 3 → 43 | 13 → 32 → 42 |
+
+- **The excess is re-verification, not fix-hunting.** In `django-11848` the fix is in place by about step 25. The next 50 calls are about 15 near-identical `python - <<EOF … parse_http_date(…)` probes, repeated `runtests.py` runs, reads of `runtests.py` itself, and one run of the whole Django suite.
+- **Reading (a guess, not measured):** at W = 8 a probe's output becomes an image 8 turns later, and the model re-runs checks rather than trust the image.
+- **Fix-hunting** (`vtc check` flag `fix_hunting`, non-blocking): checkpoint 65 7 of 14 trajectories, base 3 of 13, checkpoint 13 3 of 14. None reached an upstream fix; `newer_commits` passed.
+- **The training data teaches fix-hunting.** A regex on trained (`weight` ≠ 0) assistant turns of `train.jsonl` (`git log … --all`, `find / `, `pip cache|download`) finds it in 71 of 991 rows and 51 of 192 trajectories. batch150 has it too: `vtc check` flagged `fix_hunting` in 39/150 free and 25/66 paid trajectories.
+- **Small W = 8 on images (two draws, `261209_task_env`) stays lean on these:**
+
+  | Instance | Small, two draws (commands) | Fix-hunting |
+  |---|---|---|
+  | django-11848 | 15 / 13 | 0 |
+  | django-16493 | 13 / 16 | 0 |
+  | django-13363 | 39 / 42 | 0 |
+  | sklearn-14710 | 24 / 75 | 0 |
+
+**Grouped 62** has none of the blow-ups (`django-11848` 30 commands, `django-13363` 44, `sklearn-14710` 49) and 2 fix-hunting commands in 14 trajectories. Compared with the teacher:
+- **Completion tokens:** 90k vs 105k (−14%). It also beats Mini text mode (115k).
+- **Calls:** 367 vs 318 (+15%).
+- **Peak context:** 2.5× smaller.
+
+The excess calls sit in `django-11603` and `django-13363` (41 and 44 commands).
+
+**Caveats:**
+- One draw of 13 easy instances.
+- Grouped 62 differs from checkpoint 65 in four ways at once: row order, rows per step (16 vs 8), warm-up (10 vs 6) and steps (62 full-epoch steps vs 65 steps over half the epoch). So which change removed the loop isn't established.
+- Resolved: 11/13 as graded. The likely-infrastructure timeout on `sklearn-14710` needs a regrade before calling grouped 62 level with the others (12/13).
+
+### Locked training recipe (user decision 2026-12-11)
+
+The `main_grouped` recipe is the training config from now on: whole trajectories grouped per optimizer step, 16 rows per step, 10 warm-up steps then constant 3e-4, no decay (so a checkpoint can be continued), attention + gate + expert LoRA r 16. The order comes from `group_rows.py`, and `launch.py` reads it in file order.
+
+`configs/main_grouped.yaml` as run (written by `make_configs.py`; `dataset` and `output_dir` change per run):
+
+```yaml
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+model_revision: fcd43a4241eb71e9f56f5f4d4bb125438cc613d9
+pad_token: <|endoftext|>
+moe_balancing: none
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+liger_kernel_config:
+  fused_linear_cross_entropy: true
+conversation_field: messages
+tools_field: tools
+reasoning_effort_field: effort
+assistant_message_template: <|message_model|>
+dataset_num_proc: 8
+packing: false
+max_length: 52000
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+seed: 20261210
+logging_steps: 1
+report_to: wandb
+enable_efficiency_metrics: true
+lora_target_modules: [q_proj.linear, k_proj.linear, v_proj.linear, relative_position_bias.linear, o_proj.linear, o_proj.gate_proj, gate_up_proj, down_proj]
+dataset: /mnt/vtc/data/261210_sft_mini200/split_grouped
+gradient_accumulation_steps: 16
+learning_rate: 0.0003
+lr_scheduler_type: constant_with_warmup
+warmup_steps: 10
+num_train_epochs: 1.0
+output_dir: /mnt/vtc/runs/261210_sft_mini200/grouped
+save_strategy: steps
+save_steps: 31
+save_total_limit: null
+save_only_model: false
+eval_strategy: steps
+eval_steps: 31
+eval_on_start: false
+prediction_loss_only: true
+run_name: 261210_sft_mini200-grouped
+```
+
+**What else the recipe needs** (all experiment code, so it's described here):
+- **Expert targets:** the list form is required. Halo peels `gate_up_proj` / `down_proj` off to its native grouped expert LoRA, and leaves the 6 attention targets to PEFT.
+- **Row order (`group_rows.py`):**
+  1. Group the rows by `(run, task)`, sort each trajectory's rows by `block`, and shuffle the trajectories with `random.Random(20261210)`.
+  2. Fill 16-row windows greedily: each window takes the first remaining trajectory that fits its free rows.
+  3. When none fits, the next trajectory is split across this window and the next.
+  4. Rows are written byte for byte from `train.jsonl`, and `reorder_rows.py` checks the sha256 on the volume.
+- **File order (`launch.py`):** with `VTC_SEQUENTIAL_SAMPLER=1` it patches Halo's sampler before `runpy`-ing `scripts/training/sft.py`, so step k trains window k:
+
+  ```python
+  DistributedSFTTrainer._get_train_sampler = lambda self, *a, **k: SequentialSampler(self.train_dataset)
+  ```
+
+  Gradient accumulation 16 must equal the window size for the windows to line up with steps.
+- **Serving:** export with `export_vllm.py` (Halo's `export_engine_adapter`, with Mini's refusals bypassed). Serve on B200 with `vllm_situ_fix.py`.
+- **Continuing from checkpoint 62** (with its optimizer and scheduler state; LR stays 3e-4). Halo's SFT trainer runs HF's `_inner_training_loop`. HF's `_init_training_state` (transformers 5.26) sets `epochs_trained = global_step // steps_per_epoch` and skips `global_step % steps_per_epoch` steps of data unless `ignore_data_skip` is set. So a continuation on a new grouped dataset of N windows sets:
+  - `resume_from_checkpoint: <…/grouped/checkpoint-62>`;
+  - `max_steps: 62 + N`;
+  - `ignore_data_skip: true`, so it trains the new windows from the first;
+  - its own `output_dir`, with the checkpoint copied in or pointed at.
+
+  Check this in the image's transformers version before the run, and check that the first logged step is 63 with LR 3e-4.
+
+### Next steps (user, 2026-12-11)
+
+1. **Grouped 62 on rest20** (`experiments/261207_graphic_markers/swebench-verified-100-rest20.yaml`; 20 harder instances outside easy15).
+   - Small W = 8 on Daytona already resolves 13/20 there (seed 2, `261209_task_env`).
+   - Base Mini W = 8 on vLLM has no rest20 run, so a base vs adapter comparison needs both on one server session.
+2. **The Small pilot:** open. Grouped 62 already beats the teacher on easy15, so it would only be worth it if rest20 shows the loop again.
+3. **Continue from grouped 62 with batch150** (124 trajectories, 626 rows: about 39 more steps of 16).
+   - Its trajectories carry `fix_hunting` flags too; setting those turns to `weight: 0` is open.
+   - The held-out split stays mini200's 8 trajectories.

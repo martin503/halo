@@ -1,0 +1,23 @@
+id: swe-rebench-v2.1-pilot50-small-unfinished
+dataset: ibragim-bad/SWE-rebench-V2.1-harbor
+split: train
+selection: The 17 instances of swe-rebench-v2.1-pilot50 that did not finish in run pilot50-small-w8-nebius-s1 (15 TimeExceeded at the 2-hour wall limit while Nebius took 45-90 s per call, locust DaytonaNotFoundError, acquisition RuntimeError); rerun with a longer wall limit
+revision: 0e0ee91c0e8b09472167ed6edc36dd22dd8e4c09
+instance_ids:
+- aws-cloudformation__cfn-lint-4009
+- behave__behave-991
+- econ-ark__hark-1039
+- elastic__rally-436
+- iterative__dvc-3709
+- locustio__locust-1560
+- mirumee__ariadne-codegen-203
+- neo4j__neo4j-python-driver-1002
+- nilearn__nilearn-4967
+- numba__numba-5495
+- pennylaneai__pennylane-4884
+- pybamm-team__pybamm-462
+- qiskit-community__ecosystem-276
+- terrapower__armi-1230
+- ucfopen__canvasapi-355
+- virtuslab__git-machete-525
+- zopefoundation__acquisition-10

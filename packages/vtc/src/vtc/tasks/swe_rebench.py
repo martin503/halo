@@ -1,9 +1,12 @@
 import argparse
 import random
 import sys
+import time
 import tomllib
 from collections import Counter
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Protocol
 
 import yaml
 from loguru import logger
@@ -25,6 +28,12 @@ VALIDATION_SHARE = 0.05  # of the remaining tasks, from repos that do train
 PILOT_TASKS = 50
 # What a run and its grading need; solution/ (the reference fix) never leaves the Hub cache.
 TASK_FILES = ('task.toml', 'instruction.md', 'tests/*')
+REQUIRED_FILES = (
+    'task.toml', 'instruction.md', 'tests/test.sh', 'tests/grade.py', 'tests/config.json',
+)  # fmt: skip
+# The Hub's file endpoint throttles bursts of downloads: on 2026-12-10 it answered HTTP 429 for
+# over 20 minutes after about 460 task files, while huggingface_hub's own retries span seconds.
+RATE_LIMIT_BACKOFF_SECONDS = (60, 120, 300, 600, 900)
 
 
 class SweRebenchTask(BaseModel):
@@ -74,17 +83,108 @@ class _TaskToml(BaseModel):
     verifier: _Verifier
 
 
-def fetch_task(instance_id: str, revision: str) -> SweRebenchTask:
-    """The task at a pinned revision of the Hub tree (downloaded once into the HF cache)."""
-    from huggingface_hub import snapshot_download  # network and cache; only real runs need it
+class RateLimited(Exception):
+    """The Hub answered HTTP 429."""
 
-    root = snapshot_download(
-        REPO,
-        repo_type='dataset',
-        revision=revision,
-        allow_patterns=[f'tasks/{instance_id}/{f}' for f in TASK_FILES],
-    )
-    return parse_task(Path(root) / 'tasks' / instance_id)
+
+class TaskHub(Protocol):
+    """Where task directories come from: a local cache, filled from the Hub."""
+
+    def cached(self, instance_id: str, revision: str) -> Path | None:
+        """The task's directory if all of its files are cached, else None."""
+        ...
+
+    def download(self, instance_ids: Sequence[str], revision: str) -> None:
+        """Fetch these tasks' files into the cache; raises `RateLimited` on HTTP 429."""
+        ...
+
+
+class HubCache(TaskHub):
+    """The HF cache of the Harbor task tree (network only in `download`)."""
+
+    def cached(self, instance_id: str, revision: str) -> Path | None:
+        from huggingface_hub import snapshot_download
+        from huggingface_hub.errors import LocalEntryNotFoundError
+
+        try:
+            # Checked against the cached tree listing, so a partly downloaded task is not cached.
+            root = snapshot_download(
+                REPO,
+                repo_type='dataset',
+                revision=revision,
+                allow_patterns=_patterns([instance_id]),
+                local_files_only=True,
+            )
+        except LocalEntryNotFoundError:
+            return None
+        task_dir = Path(root) / 'tasks' / instance_id
+        return task_dir if all((task_dir / f).is_file() for f in REQUIRED_FILES) else None
+
+    def download(self, instance_ids: Sequence[str], revision: str) -> None:
+        from huggingface_hub import snapshot_download
+        from huggingface_hub.errors import HfHubHTTPError
+
+        try:
+            snapshot_download(
+                REPO,
+                repo_type='dataset',
+                revision=revision,
+                allow_patterns=_patterns(instance_ids),
+            )
+        except HfHubHTTPError as exc:
+            if exc.response.status_code == 429:
+                raise RateLimited(str(exc)[:300]) from exc
+            raise
+
+
+def _patterns(instance_ids: Sequence[str]) -> list[str]:
+    return [f'tasks/{i}/{f}' for i in instance_ids for f in TASK_FILES]
+
+
+def fetch_task(instance_id: str, revision: str) -> SweRebenchTask:
+    """The task at a pinned revision of the Hub tree (see `fetch_tasks`)."""
+    return fetch_tasks([instance_id], revision)[instance_id]
+
+
+def fetch_tasks(
+    instance_ids: Sequence[str],
+    revision: str,
+    hub: TaskHub | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    backoff: Sequence[float] = RATE_LIMIT_BACKOFF_SECONDS,
+) -> dict[str, SweRebenchTask]:
+    """The tasks at a pinned revision of the Hub tree, read from the HF cache. The uncached ones
+    are downloaded first in one batch, waiting out the Hub's rate limit; a run calls this before
+    its first sandbox, so a failure costs nothing."""
+    hub = hub or HubCache()
+    dirs = {i: hub.cached(i, revision) for i in instance_ids}
+    missing = [i for i, d in dirs.items() if d is None]
+    if missing:
+        logger.info(f'{len(missing)} of {len(dirs)} tasks not cached; downloading from the Hub')
+        _download_waiting_out_rate_limits(hub, missing, revision, sleep, backoff)
+        dirs |= {i: hub.cached(i, revision) for i in missing}
+    incomplete = [i for i, d in dirs.items() if d is None]
+    if incomplete:
+        raise RuntimeError(f'{len(incomplete)} tasks incomplete after download: {incomplete[:5]}')
+    return {i: parse_task(d) for i, d in dirs.items() if d is not None}
+
+
+def _download_waiting_out_rate_limits(
+    hub: TaskHub,
+    instance_ids: Sequence[str],
+    revision: str,
+    sleep: Callable[[float], None],
+    backoff: Sequence[float],
+) -> None:
+    for attempt, wait in enumerate([*backoff, None], start=1):
+        try:
+            hub.download(instance_ids, revision)
+            return
+        except RateLimited:
+            if wait is None:
+                raise
+            logger.warning(f'Hub rate limit (HTTP 429), attempt {attempt}; retry in {wait} s')
+            sleep(wait)
 
 
 def parse_task(task_dir: Path) -> SweRebenchTask:

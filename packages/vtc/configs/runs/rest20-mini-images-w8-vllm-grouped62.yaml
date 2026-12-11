@@ -1,0 +1,34 @@
+# SFT eval (experiments/261210_sft_mini200): the locked grouped recipe's checkpoint 62 (engine/main_grouped-62) on swebench-verified-rest20 (20 instances of swebench-verified-100 outside easy15), W = 8 page images, 95k context cap, vLLM on one Modal B200 (eval_server.py), Daytona sandboxes with the network blocked and the task env. No base run (user decision 2026-12-11): compared with Small W = 8 on Daytona (experiments/261209_task_env daytona-l3w8-small-rest20-s2, Tinker, 65,536 cap) and Mini text L0 (runs/baseline-l0-paid-s1, old Modal env, 55 min wall limit).
+id: rest20-mini-images-w8-vllm-grouped62
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.VllmBlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+  url: https://marcin-mazur-mimuw--vtc-sft-mini200-eval-serve.us-east.modal.run/v1/chat/completions
+tasks: configs/tasks/swebench-verified-100-rest20.yaml
+model: main_grouped-62
+provider: vllm
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 7200
+workers: 13
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 7500
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "self-hosted vLLM on a Modal B200: billed by GPU time (eval_server.py), not per token"

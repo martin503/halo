@@ -1,0 +1,33 @@
+# Small in the pilot50-small style (Small as teacher at W = 8, old turns packed 7 at a time as stitch pages, 95k cap, Daytona, network blocked) on 30 batch200 tasks whose Mini trajectories main_grouped trained on (20 easy, 10 medium, no pilot50 or held-out task; swe-rebench-v2.1-batch200-small30), for Mini-vs-Small rows on the same tasks; 6-hour wall limit (the pilot's 2 hours timed out 15 tasks while Nebius was slow). 13 workers: with the 17-sandbox retry still running, the org stays at 30 (Daytona 300 GiB disk limit).
+id: batch200-small30-w8-nebius
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.NebiusBlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+tasks: configs/tasks/swe-rebench-v2.1-batch200-small30.yaml
+model: thinkingmachines/Inkling-2-Small
+provider: nebius
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 21600
+workers: 13
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 21900
+  block_network: true
+  task_env: true
+prices:
+  input: 0.30
+  cached_input: 0.06
+  output: 1.00
+  source: "Nebius Token Factory /v1/models pricing, thinkingmachines/Inkling-2-Small (per 1M tokens), checked 2026-12-09"

@@ -436,7 +436,8 @@ def sandbox_environment(sandbox: Sandbox) -> dict[str, Any]:
 def load_instances(subset: TaskSubset, instance_ids: list[str]) -> list[dict]:
     if subset.dataset == swe_rebench.REPO:
         assert subset.revision is not None, 'the subset validator requires a revision'
-        return [swe_rebench.fetch_task(i, subset.revision).instance() for i in instance_ids]
+        tasks = swe_rebench.fetch_tasks(instance_ids, subset.revision)
+        return [tasks[i].instance() for i in instance_ids]
     from datasets import load_dataset  # heavy; only a real run needs it
 
     wanted = set(instance_ids)

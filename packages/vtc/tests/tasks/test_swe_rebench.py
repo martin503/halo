@@ -1,7 +1,20 @@
 import random
+import shutil
+from collections.abc import Callable
 from pathlib import Path
 
-from vtc.tasks.swe_rebench import ManifestRow, batch, parse_task, split_pool, training_pool
+import pytest
+
+from tests._mocks.task_hub import FakeTaskHub
+from vtc.tasks.swe_rebench import (
+    ManifestRow,
+    RateLimited,
+    batch,
+    fetch_tasks,
+    parse_task,
+    split_pool,
+    training_pool,
+)
 
 FIXTURE = Path(__file__).parents[1] / 'fixtures/swe_rebench/0b01001001__spectree-64'
 
@@ -92,3 +105,26 @@ def test_batch_takes_one_task_per_untaken_repo_with_the_train_v1_share() -> None
         'v1': sum(r.source == 'swe-rebench-v1' for r in chosen),
     }
     assert result == {'size': 4, 'one_per_repo': True, 'avoids_taken': True, 'v1': 2}
+
+
+def test_fetch_tasks_downloads_only_uncached_tasks_and_waits_out_rate_limits(
+    tmp_path: Path, fake_task_hub: Callable[[Path, Path, int], FakeTaskHub]
+) -> None:
+    hub = fake_task_hub(tmp_path, FIXTURE, 2)
+    shutil.copytree(FIXTURE, tmp_path / 'a')
+    sleeps: list[float] = []
+    tasks = fetch_tasks(['a', 'b', 'c'], 'rev', hub=hub, sleep=sleeps.append, backoff=(7, 8, 9))
+    result = {'downloads': hub.downloads, 'sleeps': sleeps, 'tasks': sorted(tasks)}
+    assert result == {
+        'downloads': [['b', 'c'], ['b', 'c'], ['b', 'c']],
+        'sleeps': [7, 8],
+        'tasks': ['a', 'b', 'c'],
+    }
+
+
+def test_fetch_tasks_raises_once_the_backoff_is_spent(
+    tmp_path: Path, fake_task_hub: Callable[[Path, Path, int], FakeTaskHub]
+) -> None:
+    hub = fake_task_hub(tmp_path, FIXTURE, 3)
+    with pytest.raises(RateLimited):
+        fetch_tasks(['a'], 'rev', hub=hub, sleep=lambda _: None, backoff=(1, 2))

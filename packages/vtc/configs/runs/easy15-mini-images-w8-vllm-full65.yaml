@@ -1,0 +1,34 @@
+# SFT eval (experiments/261210_sft_mini200): the main_full run checkpoint at step 65 (50% of the epoch; attention + gate + expert LoRA, exported to engine/main_full-65) on swebench-verified-easy15, in the setting it is trained for: W = 8, old turns packed 7 at a time as stitch page IMAGES, context capped at 95k. Served by our vLLM on one Modal B200 (Halo 1.3.1 image + vllm_situ_fix.py, experiments/261210_sft_mini200/eval_server.py). Same settings as easy15-mini-images-w8-vllm-full13 except the sandboxes: Daytona (user decision 2026-12-10), network blocked, task env; 13 workers, the Daytona disk left free beside the live pilot50 run (17 x 10 GiB of 300 GiB).
+id: easy15-mini-images-w8-vllm-full65
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.VllmBlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+  url: https://marcin-mazur-mimuw--vtc-sft-mini200-eval-serve.us-east.modal.run/v1/chat/completions
+tasks: configs/tasks/swebench-verified-easy15.yaml
+model: main_full-65
+provider: vllm
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 7200
+workers: 13
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 7500
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "self-hosted vLLM on a Modal B200: billed by GPU time (eval_server.py), not per token"

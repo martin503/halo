@@ -1,0 +1,36 @@
+id: swe-rebench-v2.1-batch200-small30
+dataset: ibragim-bad/SWE-rebench-V2.1-harbor
+split: train
+selection: 'Tasks whose Mini trajectories main_grouped trained on (experiments/261210_sft_mini200/out/train_grouped_index.jsonl, sha256 c847b708 file), batch200 only (pilot50 tasks already have Small pilot runs; no held-out task): random.Random("20261209:batch200-small30").sample of the 103 easy (resolved in batch200-mini-pagetext-w8-free-s1) then the 51 medium (batch200-mini-pagetext-w8-paid150k-s1), 20 and 10, each from the sorted instance ids; for Small in the pilot50-small style (images, W = 8)'
+revision: 0e0ee91c0e8b09472167ed6edc36dd22dd8e4c09
+instance_ids:
+- alteryx__evalml-1386
+- chrahunt__hlp-15
+- ctfd__ctfd-317
+- cunla__fakeredis-py-214
+- digitalocean__pynetbox-138
+- django-json-api__django-rest-framework-json-api-1065
+- duosecurity__duo_client_python-137
+- getsentry__sentry-python-3307
+- identitypython__jwtconnect-python-cryptojwt-170
+- marketsquare__robotframework-robocop-1081
+- minio__minio-py-581
+- mosdef-hub__gmso-596
+- ouranosinc__xclim-453
+- pylhc__sdds-11
+- pytest-dev__pyfakefs-969
+- python-wheel-build__fromager-320
+- quantconnect__lean-cli-456
+- rsokl__mygrad-134
+- scrapinghub__price-parser-43
+- slimta__python-slimta-169
+- spdx__tools-python-390
+- twisted__tubes-32
+- watson-developer-cloud__python-sdk-175
+- wright-group__wrighttools-1092
+- xlwings__jsondiff-64
+- yukinarit__pyserde-565
+- zalando__patroni-2344
+- zopefoundation__products.pluggableauthservice-60
+- zopefoundation__zconfig-51
+- zopefoundation__zope.schema-39
