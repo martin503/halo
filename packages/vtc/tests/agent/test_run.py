@@ -7,6 +7,7 @@ from vtc.agent.run import (
     Sandbox,
     TaskSubset,
     build_mini_config,
+    in_task_order,
     instance_config,
     load_yaml_model,
     sandbox_usd,
@@ -217,3 +218,25 @@ def test_each_sampling_provider_goes_with_its_model_class_only() -> None:
         'nebius_vllm_class': 'refused',
         'tinker_vllm_class': 'refused',
     }
+
+
+def _verified_subset(ids: list[str]) -> TaskSubset:
+    return TaskSubset(
+        id='x',
+        dataset='princeton-nlp/SWE-bench_Verified',
+        split='test',
+        selection='x',
+        instance_ids=ids,
+    )
+
+
+def test_instances_start_in_the_task_files_order_not_the_datasets() -> None:
+    rows = [{'instance_id': i, 'n': n} for n, i in enumerate(['a', 'b', 'c', 'd'])]
+    ordered = in_task_order(rows, ['c', 'a', 'd'], _verified_subset(['c', 'a', 'd']))
+    assert [r['instance_id'] for r in ordered] == ['c', 'a', 'd']
+
+
+def test_an_instance_missing_from_the_dataset_is_an_error() -> None:
+    rows = [{'instance_id': 'a'}]
+    with pytest.raises(ValueError, match='1 instances not in'):
+        in_task_order(rows, ['a', 'z'], _verified_subset(['a', 'z']))

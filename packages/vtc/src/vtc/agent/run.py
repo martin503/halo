@@ -5,6 +5,7 @@ import subprocess
 import threading
 import time
 import traceback
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Literal
@@ -440,16 +441,20 @@ def load_instances(subset: TaskSubset, instance_ids: list[str]) -> list[dict]:
         return [tasks[i].instance() for i in instance_ids]
     from datasets import load_dataset  # heavy; only a real run needs it
 
+    return in_task_order(load_dataset(subset.dataset, split=subset.split), instance_ids, subset)
+
+
+def in_task_order(rows: Iterable[dict], instance_ids: list[str], subset: TaskSubset) -> list[dict]:
+    """The dataset rows of `instance_ids`, in the task file's order (workers start instances in
+    this order, so a task file can put the longest first)."""
     wanted = set(instance_ids)
-    rows = [
-        r for r in load_dataset(subset.dataset, split=subset.split) if r['instance_id'] in wanted
-    ]
-    missing = wanted - {r['instance_id'] for r in rows}
+    by_id = {r['instance_id']: r for r in rows if r['instance_id'] in wanted}
+    missing = wanted - by_id.keys()
     if missing:
         raise ValueError(
             f'{len(missing)} instances not in {subset.dataset}: {sorted(missing)[:5]}'
         )
-    return rows
+    return [by_id[i] for i in instance_ids]
 
 
 def git_state() -> tuple[str, bool]:

@@ -1,0 +1,34 @@
+# FINAL EVAL (experiments/261211_final_b300): the locked recipe's checkpoint grouped 62 (261210_sft_mini200 `main_grouped` step 62, engine/main_grouped-62; user decision 2026-12-11) on the final 100 fresh SWE-bench Verified instances (configs/tasks/swebench-verified-final100.yaml, here in longest-first order), in the setting it is trained for: W = 8, old turns packed 7 at a time as stitch page IMAGES, context capped at 95k. Served by vLLM on one Modal B300 through a Modal tunnel (experiments/261211_final_b300/eval_server.py; the URL below is written when the server is warm). Daytona sandboxes, 30 at all times (user decision), network blocked, task env. Each instance capped at 95 min wall time; the whole run is stopped at 118 min from launch so it finishes within the competition's 2 h (unfinished instances count as unresolved).
+id: final100-mini-images-w8-vllm-grouped62
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.VllmBlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+  url: TUNNEL_URL/v1/chat/completions
+tasks: configs/tasks/swebench-verified-final100-lpt.yaml
+model: main_grouped-62
+provider: vllm
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 5700
+workers: 30
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 6000
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "self-hosted vLLM on a Modal B300: billed by GPU time (experiments/261211_final_b300/eval_server.py), not per token"
