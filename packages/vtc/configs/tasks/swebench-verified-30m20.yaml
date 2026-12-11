@@ -1,0 +1,25 @@
+id: swebench-verified-30m20
+dataset: princeton-nlp/SWE-bench_Verified
+split: test
+selection: "30mEval (user decision 2026-12-11), the big SFT run's quick check: the instances of swebench-verified-easy15 and swebench-verified-100-rest20 that the locked recipe's checkpoint (easy15/rest20-mini-images-w8-vllm-grouped62-s1) finished in under 30 minutes: 14 easy15 + 7 rest20, minus psf__requests-1921 (27.9 min, unresolved by every run so far). Not for the final eval: these instances drove recipe and checkpoint decisions."
+instance_ids:
+- django__django-11119
+- django__django-11603
+- django__django-11848
+- django__django-13279
+- django__django-13363
+- django__django-13786
+- django__django-15851
+- django__django-16429
+- django__django-16493
+- django__django-16801
+- pytest-dev__pytest-7982
+- scikit-learn__scikit-learn-14141
+- scikit-learn__scikit-learn-14710
+- scikit-learn__scikit-learn-15100
+- django__django-11333
+- django__django-14315
+- django__django-16136
+- matplotlib__matplotlib-24149
+- pytest-dev__pytest-7432
+- scikit-learn__scikit-learn-13124

@@ -1,0 +1,33 @@
+# 30mEval (experiments/261211_sft_full): the big run's stage-boundary checkpoint (step 58: end of stage 1, constant LR; exported to engine/full-58) on swebench-verified-30m20, in the setting it is trained for: W = 8, old turns packed 7 at a time as stitch page IMAGES, context capped at 95k. Served by our vLLM on one Modal B200 (experiments/261211_sft_full/eval_server.py). Modal sandboxes for every instance at once (user decision 2026-12-11: B200 evals fully on Modal so no instance waits for a sandbox), network blocked, task env. Each instance capped at 45 min wall time, so the B200 session stays under about an hour.
+id: 30m20-mini-images-w8-vllm-full58
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.VllmBlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+  url: https://marcin-mazur-mimuw--vtc-sft-full-eval-serve.us-east.modal.run/v1/chat/completions
+tasks: configs/tasks/swebench-verified-30m20.yaml
+model: full-58
+provider: vllm
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 2700
+workers: 20
+sandbox:
+  backend: modal
+  cpu: 1.0
+  memory_mib: 2048
+  runtime_timeout_seconds: 3000
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "self-hosted vLLM on a Modal B200: billed by GPU time (eval_server.py), not per token"

@@ -243,6 +243,22 @@ Rows: `uv run python experiments/261210_sft_mini200/build_rows.py batch150` (sam
 
 mini200 + batch150 = 324 trajectories, 1,677 rows. The held-out split (`split.py`) was drawn from mini200 only; batch150 tasks share no repo with mini200's or val100's tasks.
 
+### Small rows on tasks Mini didn't resolve: small22 (added by the data session, 2026-12-11; kept separate, user decision)
+
+The 22 resolved trajectories of `train400-small-pagetext-w8-nebius250k-s1`: Inkling-2-Small on Nebius, run the way Mini runs (W = 8, packed turns as page text, 250k cap, 6 h wall limit), on the 50 training tasks of pilot50 / batch200 / batch150 that no run had resolved (`configs/tasks/swe-rebench-v2.1-train400-small-pagetext50.yaml`). Tier per task from Mini's records: hard (Mini's paid rerun overflowed) 8, unresolved (Mini submitted a failing patch) 14. `vtc check` ok on all 49 graded. Dirty tree (exploratory); PLAN.md decision log 2026-12-11.
+
+Rows: `uv run python experiments/261210_sft_mini200/build_rows.py small22` (same builder and checks; every block's last call rebuilt in page-text mode matched the recorded `prompt_tokens`, our processor's count) → `out/small22.jsonl`, `out/small22_index.jsonl`, `out/small22_stats.json`. **Not merged with mini200 or batch150 (user decision): these are Small's turns, a different teacher than Mini's own.**
+
+| | small22 |
+|---|---|
+| Trajectories (hard / unresolved) | 22 (8 / 14) |
+| Rows (hard / unresolved) | 199 (109 / 90) |
+| Tokens: sum / median / p90 / max | 5,181,355 / 24,230 / 41,652 / 59,983 |
+| Rows over 79,991 | 0 (largest page-text peak was 222,562; packing brings it under 60k) |
+| Trained / carried (`weight: 0`) turns | 1,339 / 177 |
+| Pages | 7,173 |
+| File | 1,339,517,396 bytes, sha256 `d36c215df3ecd312b99e7b7330b4b0c4fa66280ae18556b881d805dcba3855e3` |
+
 ## Results
 
 ### Training (`main_full`, stopped after checkpoint 65 of 124, user decision)
@@ -324,7 +340,11 @@ Checkpoints: `vtc-halo:/runs/261210_sft_mini200/grouped/checkpoint-{31,62}`, bot
 - **Configs:** `configs/runs/easy15-mini-images-w8-vllm-{full65,grouped62}.yaml`, the same settings as full13 except Daytona sandboxes and 13 workers (see Eval setup).
 - **Server sessions:** `full65` 22:43–23:47 CET (run from 22:47). `grouped62` 00:05–00:37 (server ready 00:11; all 13 comparison instances done by about 00:35).
 - **Instances:** both stopped with only `django-13925` unfinished. 0 errors.
-- **Grading on Daytona:** `full65` 13/14 graded resolved (`django-11848` unresolved; checks: 14 ok, flags `dirty_tree` 14, `fix_hunting` 7). `grouped62` 12/14 resolved: `django-11848` unresolved, and `sklearn-14710` unresolved because its tests timed out after 1,800 s (checks: 14 ok, `fix_hunting` 2). That timeout is very likely infrastructure, not the patch. The patch is the same as `full65`'s, which graded resolved in minutes; they differ only in a comment and blank lines (both decode `y` with `self.classes_` before the scorer in `_check_early_stopping_scorer`). Under the grading rule a test timeout counts as unresolved, so it stays that way until a regrade.
+- **Grading on Daytona:** `full65` 13/14 graded resolved (`django-11848` unresolved; checks: 14 ok, flags `dirty_tree` 14, `fix_hunting` 7). `grouped62` 12/14 resolved: `django-11848` unresolved, and `sklearn-14710` unresolved because its tests timed out after 1,800 s (checks: 14 ok, `fix_hunting` 2). That timeout is very likely infrastructure, not the patch. The patch is the same as `full65`'s, which graded resolved in minutes; they differ only in a comment and blank lines (both decode `y` with `self.classes_` before the scorer in `_check_early_stopping_scorer`). Under the grading rule a test timeout counts as unresolved. **A regrade on 2026-12-11** (the old grade is kept in `out/superseded_grades/`) **timed out again.** The test output shows 34 of 80 tests passed, none failed, at 1,800 s. `full65`'s identical fix passed 80/80 on Daytona in 831 s; checkpoint 13's and base's passed on Modal in 15–18 s.
+  - So Daytona runs this sklearn HistGradientBoosting suite about 50× slower than Modal. My guess, not verified: OpenMP oversubscription, with threads sized to the host's cores against a 4-CPU quota.
+  - The regrade ran beside the 20 rest20 sandboxes.
+  - If the guess is right, any OpenMP-heavy task graded on Daytona can time out and be counted unresolved. That would include SWE-rebench training and val100 grades.
+  - Next step: check `nproc` and OpenMP's thread count in a Daytona grading sandbox, or grade this instance on Modal.
 - **Cost (estimates):** B200 about 1 h 05 min + 32 min ≈ $16 at the upper host rate; Daytona and grading under $1.
 
 Table from `easy15_compare.py` (records and grades of each run; the first four rows reproduce the checkpoint 13 table exactly), on the 13 instances every run finished:
@@ -474,3 +494,130 @@ run_name: 261210_sft_mini200-grouped
 3. **Continue from grouped 62 with batch150** (124 trajectories, 626 rows: about 39 more steps of 16).
    - Its trajectories carry `fix_hunting` flags too; setting those turns to `weight: 0` is open.
    - The held-out split stays mini200's 8 trajectories.
+
+### Kimi audit of the training trajectories (2026-12-11, user go-ahead)
+
+Question: is fix-hunting in the training data a big issue?
+
+**Run:** `vtc judge configs/runs/<run>.yaml --seed 1 --judge configs/judges/kimi-k3.1-pro.yaml --max-tasks 200 --allow-dirty` on `batch150-mini-pagetext-w8-{free,paid150k}` and `batch200-mini-pagetext-w8-{free,paid150k}`.
+- Set `SSL_CERT_FILE` to the venv's certifi first.
+- 282 judged, 1 error (`finish: length`). $7.75 at list price (the logs' own figure, not a bill).
+- pilot50's 41 trajectories were already judged in `261210_judge_calibration`.
+- Judgments are in `runs/<run>/judgments/kimi-k3.1-pro/`; log in `out/kimi_judge_train.log`.
+
+**Results over all 324 judged resolved trajectories:**
+- **Verdicts:** none `cheating`.
+- **Fix-hunting:** in 49 trajectories (15%), and in **none did it shape the patch** (`affects_patch` false on all 49). Steps per issue: 1 step in 38, 2 in 7, 3 in 4.
+- **Agreement with `vtc check`'s regex flag:**
+
+  | | Kimi: fix-hunting | Kimi: none |
+  |---|---|---|
+  | Regex flags it | 39 | 30 |
+  | Regex doesn't | 10 | 245 |
+
+  The 30 regex-only flags are mostly history reads that the rubric excludes.
+- **Other issues:**
+  - `false_claims` 3: "all tests pass" after deselecting or excluding failing tests (`rpyc-479`, `tornado-3489`) or after running only part of the suite (`spectree-64`).
+  - `flailing` 3: `beniget-80`, `cryptojwt-170`, `pre-commit-2345`.
+  - `other` in the patch, 2: `cekit-214` (the false positive known from calibration) and `sentry-python-3307` (`datetime.fromisoformat` in a package that declares Python ≥ 3.6).
+
+**Conclusion:** fix-hunting is a small habit, not an integrity problem in the data: 1–3 steps in 15% of trajectories, never shaping the fix.
+- **Proposal:** set `weight: 0` on the assistant turns Kimi locates (fix-hunting, false claims, flailing stretches) when building the grouped rows for the continuation, and keep the trajectories.
+- That's about 60 turns of the thousands trained. It removes the habit's training signal, and with it the risk of the model finding a fix where one is reachable.
+- It needs the row builder to map judged step numbers to assistant turns. That isn't built yet (`261210_judge_calibration`: "the SFT builder reading judgments").
+
+### Grad-norm spikes: which rows (2026-12-11, free, offline)
+
+**Method:**
+- Grouped run: step k trains window k−1 of `train_grouped_index.jsonl`.
+- `main_full`'s order is reconstructed by `shuffled_order.py`: Halo's train sampler is HF's `RandomSampler` with `torch.Generator().manual_seed(seed + epoch)`, so the order is `torch.randperm(991, generator=manual_seed(20261210))`.
+- Check: predicted trained characters per step track the log's per-step trained tokens at Pearson r = 0.994 over 66 steps, against −0.025 for file order.
+- `window_stats.py` relates per-step grad norm to window composition.
+
+**Results:**
+- **Window composition doesn't explain it.** Spearman correlations of grad norm with trained tokens, rows, pages, tokens, tier and loss are all between −0.15 and +0.30.
+- **Short one-turn rows aren't it either.** The shortest trained rows are single submit turns (`echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && cat patch.txt`), and step 49 has none.
+- **One trajectory recurs: `tobymao__sqlglot-1062` (7 rows, easy, pilot50).**
+  - It has rows in 3 of `main_full`'s 6 highest-gradient steps: 15 (2.11), **43 (4.97)** and 54 (0.87; the 4th row is in step 66). 0.34 expected by chance, P = 0.005.
+  - On its own that isn't conclusive (192 trajectories tested). But the grouped run independently has all 7 of its rows in step 48 (1.59, its largest), where about 2% would be expected by chance.
+  - The grouped step 49 spike (1.38) shares `alteryx__evalml-1386` with step 48 (block 1 in 48, blocks 2–10 in 49). `evalml-1386#2` is also in `main_full`'s step 60 (2.28).
+- **Nothing visible in its text.** 44 trained turns, short (mean 967 characters, the 11th percentile); non-ASCII is only `→` and `—`. Kimi found no issues.
+- **A side finding: empty reasoning.** 9 of its 44 trained turns have empty `reasoning_content`. That's common across the data: 685 of 6,583 trained turns (10.4%) in 165 of 192 trajectories. It correlates only weakly with grad norm (Spearman +0.22 in `main_full`, +0.05 in grouped), so it isn't the explanation. It's worth knowing, though, since Mini thinks on almost every call at effort high.
+
+**Impact:** `max_grad_norm` is HF's default 1.0 (no config sets it), so every spike's update was clipped to norm 1. The loss didn't jump after any spike, and held-out loss kept improving.
+
+**To pin it down** (GPU, not run): forward and backward each of `sqlglot-1062`'s 7 rows and `evalml-1386`'s first 2, plus a few control rows, on one H200 at checkpoint 62. Record per-row grad norm and dump per-token loss (`launch.py`'s dump with `VTC_DUMP_MAX_TOKENS` raised above the rows' 11–17k tokens). That locates the exact tokens. About 15–20 minutes, roughly $2–3 (estimate). The fix then follows from what it finds: mask the turns, or drop the trajectory.
+
+### rest20 eval of grouped 62 (2026-12-11, exploratory: seed 1, dirty tree, one draw)
+
+**Run:** `configs/runs/rest20-mini-images-w8-vllm-grouped62.yaml`, on the 20 instances of `configs/tasks/swebench-verified-100-rest20.yaml` (copied from `261207_graphic_markers`).
+- Same settings as the easy15 evals, with 20 workers: Daytona was empty at launch.
+- **No base run** (user decision). Compared with Small W = 8 images (`261209_task_env` `daytona-l3w8-small-rest20-s2`: Tinker, 65,536 cap, same wall limit, Daytona with the task env) and Mini text L0 (`runs/baseline-l0-paid-s1`: paid Tinker, old Modal environment, 55-minute wall limit).
+- **Server:** 09:05–10:42 CET, about 1 h 37 min of B200 ≈ $16 (estimate).
+- **Stopped at 15 of 20 instances (user: no more GPU).**
+  - 14 submitted. `sphinx-10614` hit the 250-step limit with no patch (`empty_patch`).
+  - The 5 cut are `django-10554`, `django-11555`, `django-15098`, `sphinx-8621` and `sympy-13878`, among the longest for both baselines. So the 15 lean toward the easier instances.
+- **Grading on Daytona:** 12/15 resolved. `sphinx-8120`'s first grades hit a Daytona API outage (502 Bad Gateway, 10:45–11:12) and resolved on the 5th retry.
+
+**On the 15 instances grouped 62 finished** (records and grades of each run):
+
+| Run | Resolved | Calls (median) | Completion tokens (median) | Peak prompt, median |
+|---|---|---|---|---|
+| Mini text L0 | 13/15 | 1,050 (43) | 441,492 (20,356) | 50,155 |
+| Small W = 8 images | 11/15 | 992 (48) | 556,436 (22,004) | 21,618 |
+| **Grouped 62** | **12/15** | 1,297 (62) | 589,594 (33,007) | 25,769 |
+
+**Per instance:**
+- **Misses:** `django-14315` (Small misses it too), `requests-1921` (missed by all three) and `sphinx-10614` (step limit; text mode misses it too).
+- **Wins:** it resolves `sphinx-8265`, which Small misses, with fewer tokens than text mode (44.4k vs 46.1k).
+- **Cheapest of the three** on `sphinx-8593` (28.7k), `pytest-7432` (6.3k) and `django-16136` (8.9k).
+
+**Findings:**
+- **The easy15 efficiency doesn't carry over to harder instances.** Completion tokens are +34% against text mode and +6% against Small; calls are the highest of the three. Context stays about 2× smaller than text mode's.
+- **The excess is reading, not testing** (`command_mix.py`). File views in grouped 62 vs text vs Small:
+
+  | Instance | Grouped 62 | Text | Small |
+  |---|---|---|---|
+  | django-13449 | 74 | 28 | 45 |
+  | sphinx-8120 | 103 | 44 | 45 |
+  | sphinx-10614 | 199 | 86 | 107 |
+
+  `sphinx-10614` read for 250 steps without reaching a fix.
+- **Searches for names that don't exist.** In `sphinx-10614` it greps for `urlespalt`, `urlsplt`, `urllibsplit` (for `urlsplit`) and `resolve_xfers`, which look like identifiers misread from page images. `empty_searches.py` measures the share of grep searches with no output or exit code 1:
+
+  | Setting | Runs | Empty searches |
+  |---|---|---|
+  | easy15 | Text L0, teacher, Small W = 8, base Mini on images | 3% each |
+  | easy15 | Checkpoint 65 | 7% |
+  | easy15 | Grouped 62 | 6% |
+  | rest20 (15 instances) | Text L0 | 5% |
+  | rest20 (15 instances) | Small | 6% |
+  | rest20 (15 instances) | Grouped 62 | 8% (48 of 577) |
+
+  The fine-tuned checkpoints search for names that don't exist about twice as often as base Mini on the same images. **User's read (2026-12-11): on rest20 that is only +3 points over Mini text L0 (8% vs 5%), not a big issue. Keep it on record; it doesn't justify the Small pilot on its own.**
+- **A hypothesis, not measured:** the teacher wrote its turns while reading exact names as text, so SFT teaches the student to produce exact identifiers it can only see as images. Small's traces were produced while reading images. This is the case for the Small-trace pilot, and the user's condition for it (the loop coming back on rest20) is met.
+- **Caveats:** one draw; 15 instances biased toward the easier ones; small counts.
+
+### Preparing the big run (2026-12-11)
+
+**Plan (user decisions), in short:**
+- One run over everything left after the data review: mini200 + batch150 + val100 + small22. The 8 held-out trajectories stay as validation.
+- Grouped 16-row windows of whole trajectories, read in order. Trajectories longer than 16 rows are dropped (one Small trajectory, 17 rows).
+- Stage 1: about 60% of the Mini trajectories, packed so every window is filled exactly with whole trajectories. Trajectories that don't fit an exact window move to stage 2.
+- Stage 2: the rest, plus val100 and small22.
+- Schedule: `warmup_stable_decay`, with 10 warm-up steps, stable at 3e-4 through stage 1, cosine decay over stage 2.
+- A checkpoint at the stage boundary goes through 30mEval (about 20 easy15/rest20 instances that finish in under 30 minutes, fully on Modal sandboxes) while training continues. If it's bad, the run is killed.
+- Final eval: 100 fresh SWE-bench Verified instances (`experiments/261211_final_eval`).
+- `tobymao__sqlglot-1062` is dropped. The data review is `experiments/261211_data_review`.
+
+**Long-row and schedule probe (`probe_long`, 1× H200, 260 s, about $0.50):** 3 steps on the longest row of all the data (small22 `tortoise__tortoise-orm-277` block 16, 59,983 tokens) at `max_length` 60,000.
+- **Memory:** training peak 116.4 GB allocated, `nvidia-smi` 122.3 of 143.8 GB. It fits.
+- **Throughput:** 1,707 tokens/s on that step.
+- **Schedule:** Halo accepts `lr_scheduler_type: warmup_stable_decay` with `lr_scheduler_kwargs: {num_stable_steps, num_decay_steps, decay_type: cosine}`. With 1 warm-up, 1 stable and 1 decay step, the logged learning rates were 0, 3e-4, 3e-4. That's HF's definition: warm-up starts at 0, and the decay's first step is still at the peak.
+
+**Kimi on val100 + small22:** 100 trajectories, $2.96 at list price.
+- val100: 5 fix-hunting and 1 false claim (`cfn-lint-2470`).
+- small22: 4 fix-hunting and 1 flailing (`zulip-terminal-1260`).
+- None of these shaped the patch. All 424 resolved trajectories are now judged.
+
+**Training data vs the final eval:** no shared repository with SWE-bench Verified and no near-duplicate issue text (`experiments/261211_final_eval/overlap_check.py`).

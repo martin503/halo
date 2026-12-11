@@ -1,0 +1,33 @@
+# 30mEval (experiments/261211_sft_cont): the continuation's checkpoint 62 (grouped checkpoint 31 + 31 steps on the remaining Mini data at constant 3e-4; exported to engine/cont-62) on swebench-verified-30m20, same settings as 30m20-mini-images-w8-vllm-full58 (W = 8 page images, 95k cap, Modal sandboxes for all 20 at once, 45 min wall cap per instance), served by experiments/261211_sft_cont/eval_server.py.
+id: 30m20-mini-images-w8-vllm-cont62
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.VllmBlockModel
+model_options:
+  window: 8
+  pack_as: images
+  max_image_to_text: 1.0
+  url: https://marcin-mazur-mimuw--vtc-sft-cont-eval-serve.us-east.modal.run/v1/chat/completions
+tasks: configs/tasks/swebench-verified-30m20.yaml
+model: cont-62
+provider: vllm
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 2700
+workers: 20
+sandbox:
+  backend: modal
+  cpu: 1.0
+  memory_mib: 2048
+  runtime_timeout_seconds: 3000
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "self-hosted vLLM on a Modal B200: billed by GPU time (eval_server.py), not per token"

@@ -1,0 +1,27 @@
+# Second baseline for the final eval (experiments/261211_final_eval, user request 2026-12-11): base Mini in plain text mode (L0, every observation as text) on the final 100 (swebench-verified-final100), free Tinker 65,536, otherwise exactly final200-mini-pagetext-w8-free (effort high, 16,384-token replies, 250 steps, 1 h 30 min wall limit, Daytona with the network blocked and the task env); 20 workers so that grading (8 sandboxes) fits beside it in Daytona's 300 GiB. Its ContextOverflow instances are rerun on paid at 250k (final100-mini-l0-paid250k).
+id: final100-mini-l0-free
+level: L0
+render_config: null
+tasks: configs/tasks/swebench-verified-final100.yaml
+model: thinkingmachines/Inkling-2-Mini:peft:65536:free
+provider: tinker
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 5400
+workers: 20
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 5700
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "Tinker free variant (thinkingmachines/Inkling-2-Mini:peft:65536:free), $0"

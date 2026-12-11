@@ -1,0 +1,49 @@
+Title
+Compute providers hate them, with this simple trick you wont need to compact ever again (or at least []x less)
+
+Motivation and numbers
+Lets start with numbers, cause I am proud of them: compression up to [] on longer tasks, on average [], which comes with no loss on swe tasks (swe bench verified). The trick I used to achieve these results is widely known, especially in multimodal community for some time. Glyph paper came out in 2025 and absolutely smoked tokenizers achieving [compression numbers], after that there were couple of followups which refined or adapted the approach of using image tokens instead of text tokens: [Deepseek-OCR, TraceLite, CAPS]. This solution adapts TraceLite approach which keeps most recent turns in text tokens, while rendering older ones as images (in heart of this tweet) and CAPS approach of self distillation, which will turn out to be a no brainer choice in the next sections.
+
+Why Inkling Mini 2 is the best choice here.
+The reason for choosing Inkling Mini 2 is not that it is a looped model (even though this model is an absolute beast) or anything connected to its performance on swe benchmarks. This is something that will definitely speak to CV people reading this blog: this model produces up to [] compare do Qwen3.5 and has no contender when it comes to compression of images:
+[table or bar chart showing number of vision tokens compared to some oss models at different resolutions]
+The rendering of code uses [] less tokens compared to text tokenizer.
+
+How we render stuff, our layout plus w8
+[here we put an animation how a piece of code gets rendered in steps, starting with putting brackets instead of indentation, then collapsing so there are no lines and finally having multiple pages next to each other and then zoom out into 10s of pages]Rendering algorithm here is pretty simple:
+* at the beginning of each line put marker `[N:K]`, where `N` stands for line number and `K` stands for number of indent spaces
+* collapse each line, so text is a single row
+* render a block
+* stitch blocks together so each turn forms a single image
+I ommited some nuances like escaping chars that font does not support or e.g. bracket coloring, which cause no confusion with python range expression. I tried multiple schemas and layouts, including smaller fonts, less space between lines, different markers, coloring schemas and one above turned out to be the best. If you are curious about these try outs, check out appendix.
+[here final config, DejaVu, 12, 1.25, etc]
+
+Data gen
+First plan was to run Inkling Small 2 on rendered images, cause it already had pretty good compression compared to text Mini. However, when I run Mini on text in last step of processing before rendering it already got pretty good compression and first train runs showed that we actually do not need assistant traces that looked at rendered images (CAPS). I thought that self distill is much more interesting approach rather than distillation (definitely I was not low on credits), plus that data has better chance of being on policy (though that is debatable, cause Small teacher is the same family and it had exact same rendered images context). Training data comes from https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1 and gets filtered only to python repos that do NOT appear in swe bench verified.
+
+Training
+First run was awful, almost no compression, couple of gradient blowups, pretty standard stuff. To understand why that happened, we need to first understand why single task results in multiple sft samples.
+
+[animation of how after 8 turns they get rendered into images and then next turns generate and process repeat]
+As you can see our inference breaks context every 8 turns, which means that our number of sft trajectories per solved task is more than one, to be exact in final run we had  404 trajectories, 2,127 rows, 41.6M tokens, which means on average each task resulted in more than 5 sft samples, compared to 1 in standard training. Knowing that we can explain first awful run which shuffled data, without keeping all trajectories from the same task in one batch. Follow up run did that and already we saw huge improvement:
+[comparison of first vs grouped62 results with compression]
+
+Final training run had 2 stages, first 58 steps with 10 step warmup and last 75 steps with cosine decay. I lied in data gen a little about self distill, sorry about that. 21? samples come from Small to include some harder tasks with bigger context window. Final data was also filtered with both Kimi K3.1 Pro and Gemini Neon which got rid of 12 tasks and put weight of 0 for some assistant turns that had issues like fix hunting. Here are results of final run:
+[first stage checkpoint results and last checkpoint results]
+
+Final remarks, another motivation
+I hope this blog got you excited enough that maybe you will read Glyph paper yourself or dive deeper into multimodal space! The first time I thought about making my competition submission about image based context compression was when I remind myself about people using images for skills [idk who started that trend]. In a hind sight it is pretty obvious that this was my subject, I believe that Glyph-like work is the first step to e2e multimodal models, which are my holy grail (and I dont mean VQ-VAE, or the awful architectures with plenty of adapters, encoder/decoders, which work pretty well now on the input side, but suck on the output side). I believe that e2e multimodal will be achieved through single modality processing like the svg and everything is code, or for diffusion everything will be an image. Ok I think it is enough yapping from me for today.
+
+References
+
+Authors + thank you
+Thank you to WhiteCircle for creating such a great competition, it was really fun! I believe that in the future we should have much more such competitions, where there is no leaderboard and creativity is the biggest lever, go checkout other participants blogs, no need to take my word for that :)
+[citation Marcin Mazur (me) author)]
+
+Appendix
+cost, all providers $ listed including Tinker
+improvements to inkling training in halo and why we needed that
+final training hypers and command used to run it
+some data from trying different layouts and that Mini could not read 10px well
+which parts do we render actually and which we dont: system, issue, ...
+experiments with caveman

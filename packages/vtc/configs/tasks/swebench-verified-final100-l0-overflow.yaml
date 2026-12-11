@@ -1,0 +1,13 @@
+id: swebench-verified-final100-l0-overflow
+dataset: princeton-nlp/SWE-bench_Verified
+split: test
+selection: The instances of swebench-verified-final100 that ended in ContextOverflow (65,536 tokens) in run final100-mini-l0-free-s1, in its order; rerun on paid Mini with a 250,000-token cap (experiments/261211_final_eval/select_final.py)
+instance_ids:
+- django__django-12774
+- sphinx-doc__sphinx-9591
+- pydata__xarray-6461
+- django__django-14855
+- astropy__astropy-14182
+- scikit-learn__scikit-learn-12682
+- scikit-learn__scikit-learn-26323
+- sympy__sympy-24066
