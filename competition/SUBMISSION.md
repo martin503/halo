@@ -9,7 +9,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: thinkingmachines/Inkling-2-Mini
 - Best-use tracks: none
 - Team lead: @martin503
-- Branch of the public fork that holds the final code: <!-- TBD when the public fork exists -->
+- Branch of the public fork that holds the final code: `work` (https://github.com/martin503/halo/tree/work)
 
 ## What changed and why
 

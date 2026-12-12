@@ -27,6 +27,12 @@
   - Validated against the tip's template: same keys and types.
   - Still empty: `partner_tracks`, `builds_on`, `trajectories`, `writeup`, `finetune.post`, `artifacts`, the fork branch.
 
+**Published (2026-12-12, user's go-ahead):**
+- The user pushed `work` to the public fork `martin503/halo`.
+- Both HF repos `m6rtine/vtc` (model and dataset) are public. Their cards link the recipe in the fork; the writeup link is still "added when published".
+- The adapter at the pinned commit `6f74a9d7…` downloads without a token, so the hub eval path needs no HF token.
+- `packages/vtc/README.md` was rewritten: setup, keys, `vtc eval`, the other commands, the training recipe, the layout.
+
 **Status (2026-12-12): prep only.** Nothing has been uploaded, published or written into `competition/`. Every publishing step (Hugging Face, public fork, writeup, X post) is the user's call. Cutoff: **Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)**, per the `competition` branch tip `f46dfdbb`. The tip's template has the same keys as ours; only the comments changed.
 
 ## Blocking gaps (a submission without these is incomplete or can't be rerun)
