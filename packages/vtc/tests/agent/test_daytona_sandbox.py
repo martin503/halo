@@ -1,13 +1,15 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from daytona.v0 import ExecuteResponse
+from daytona.v0 import DaytonaBadGatewayError, DaytonaBadRequestError, ExecuteResponse
 from pydantic import ValidationError
 
 # Through vtc.agent: importing it first points mini-swe-agent's config folder into runs/.
 from vtc.agent.daytona_sandbox import (
     DaytonaEnvironmentConfig,
     Submitted,
+    create_retrying,
     observation,
     raise_if_submitted,
 )
@@ -172,3 +174,40 @@ def test_daytona_sandbox_runs_commands_with_the_network_blocked() -> None:
         'timeout': -1,
         'left_running': 0,
     }
+
+
+def _creator(outcomes: list[object]) -> Callable[[], object]:
+    def create() -> object:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return create
+
+
+DISK = DaytonaBadRequestError(
+    'Failed to create sandbox: Total disk limit exceeded. Maximum: 300GiB.'
+)
+
+
+def test_create_waits_out_the_disk_limit_and_bad_gateways() -> None:
+    waited: list[float] = []
+    create = _creator([DISK, DaytonaBadGatewayError('502 Bad Gateway'), DISK, 'sandbox'])
+    result = create_retrying(create, waited.append, waits=(1, 2, 3, 4))
+    assert (result, waited) == ('sandbox', [1, 2, 3])
+
+
+def test_create_raises_other_bad_requests_at_once() -> None:
+    waited: list[float] = []
+    create = _creator([DaytonaBadRequestError('invalid image reference')])
+    with pytest.raises(DaytonaBadRequestError, match='invalid image'):
+        create_retrying(create, waited.append, waits=(1, 2))
+    assert waited == []
+
+
+def test_create_gives_up_after_the_last_wait() -> None:
+    waited: list[float] = []
+    with pytest.raises(DaytonaBadRequestError, match='disk limit'):
+        create_retrying(_creator([DISK, DISK, DISK]), waited.append, waits=(1, 2))
+    assert waited == [1, 2]

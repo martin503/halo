@@ -1,10 +1,14 @@
 import math
 import shlex
+import time
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from daytona import Daytona
 from daytona.v0 import (
     CreateSandboxFromImageParams,
+    DaytonaBadGatewayError,
+    DaytonaBadRequestError,
     DaytonaNotFoundError,
     DaytonaTimeoutError,
     ExecuteResponse,
@@ -27,6 +31,11 @@ FREE_DISK_GIB = 5
 # Creating from a registry image builds a Daytona snapshot first (cached for later creates);
 # SWE task images are several GB.
 SANDBOX_CREATE_SECONDS = 1800
+# Waits between create attempts refused for a transient reason (about 15.5 min in all): the org's
+# 300 GiB disk limit, which also counts sandboxes still being destroyed after the previous run, and
+# the API's 502s. A final eval starting 30 sandboxes at once lost 21 to the disk limit
+# (2026-12-12).
+CREATE_RETRY_WAITS = (15, 30, 60, 120, 240, 480)
 
 
 class DaytonaEnvironmentConfig(BaseModel):
@@ -79,7 +88,9 @@ class DaytonaEnvironment:
             ephemeral=True,  # deleted as soon as it stops
             auto_stop_interval=0,  # a long model call must not stop it mid-task
         )
-        return self._client.v0.create(params, timeout=SANDBOX_CREATE_SECONDS)
+        return create_retrying(
+            lambda: self._client.v0.create(params, timeout=SANDBOX_CREATE_SECONDS)
+        )
 
     def execute(
         self, action: dict, cwd: str = '', *, timeout: int | None = None
@@ -131,6 +142,24 @@ class DaytonaEnvironment:
             pass  # already gone (its TTL, or a sweep)
         finally:
             self._client.close()
+
+
+def create_retrying[T](
+    create: Callable[[], T],
+    sleep: Callable[[float], None] = time.sleep,
+    waits: Sequence[float] = CREATE_RETRY_WAITS,
+) -> T:
+    """`create()`, retried after each wait in `waits` while Daytona refuses it for a transient
+    reason (disk limit, bad gateway); any other error, or the last refusal, is raised."""
+    for wait in [*waits, None]:
+        try:
+            return create()
+        except (DaytonaBadRequestError, DaytonaBadGatewayError) as error:
+            transient = isinstance(error, DaytonaBadGatewayError) or 'disk limit' in str(error)
+            if not transient or wait is None:
+                raise
+            sleep(wait)
+    raise AssertionError('unreachable: the last attempt returns or raises')
 
 
 def observation(response: ExecuteResponse) -> dict[str, Any]:
