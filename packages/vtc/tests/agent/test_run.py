@@ -202,6 +202,8 @@ def test_each_sampling_provider_goes_with_its_model_class_only() -> None:
         ('vllm_nebius_class', 'vllm', 'vtc.agent.block_model.NebiusBlockModel'),
         ('nebius_vllm_class', 'nebius', 'vtc.agent.block_model.VllmBlockModel'),
         ('tinker_vllm_class', 'tinker', 'vtc.agent.block_model.VllmBlockModel'),
+        ('vllm_text', 'vllm', 'vtc.agent.block_model.VllmTextModel'),
+        ('tinker_vllm_text_class', 'tinker', 'vtc.agent.block_model.VllmTextModel'),
     ]:
         try:
             RunConfig.model_validate(config | {'provider': provider, 'model_class': model_class})
@@ -217,6 +219,8 @@ def test_each_sampling_provider_goes_with_its_model_class_only() -> None:
         'vllm_nebius_class': 'refused',
         'nebius_vllm_class': 'refused',
         'tinker_vllm_class': 'refused',
+        'vllm_text': 'ok',
+        'tinker_vllm_text_class': 'refused',
     }
 
 

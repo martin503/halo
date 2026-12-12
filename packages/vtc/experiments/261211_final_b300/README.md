@@ -32,3 +32,23 @@
 **Cost estimate:** B300 $12.79/h at the upper-bound host rate, about 3.5 h for boot and 3 seeds, so about $45. Daytona agent and grading sandboxes are a few dollars.
 
 **Commit `src/` (the order fix) before step 3**, so the runs record `git_dirty: false`.
+
+## The single eval command (2026-12-12; for `competition/submission.yaml` `finetune.eval_command`)
+
+```
+uv run vtc eval configs/runs/final50-mini-images-w8-vllm-<model>.yaml --server configs/servers/b300-<model>.yaml --seed <1|2|3> --max-tasks 50
+```
+
+`<model>` is `grouped62` (ours) or `base`. One command scores one model for one seed (`src/vtc/agent/final_eval.py`, `src/vtc/serving/modal_vllm.py`, tests `tests/agent/test_final_eval.py`):
+
+1. **Server:** serves the model on one Modal B300 through a `modal.forward` tunnel, in an ephemeral app, so the server stops whenever the command ends or fails.
+   - Image: Halo 1.3.1's vLLM image plus `vllm_situ_fix.py`.
+   - The baseline is the base model in text mode (L0, `VllmTextModel`), served without LoRA; ours adds grouped 62's adapter from the `vtc-halo` volume.
+   - It warms up with 4 image requests before publishing its URL.
+2. **Config:** writes the run config with the live URL to `runs/eval_configs/` (git-ignored), from the committed template whose `url` is `TUNNEL_URL/v1/chat/completions`.
+3. **Run:** `vtc run` on Daytona, 30 workers, 95-minute cap per instance. It's stopped once the 120-minute budget minus the server start and a 10-minute grading reserve is spent; leftover sandboxes are deleted.
+4. **Grade and score:** `vtc grade` (Daytona), then `runs/<run>/eval_summary.json`: resolved over all 50 (unfinished and errored count as unresolved), calls, completion tokens, and mean peak prompt (images and the same history as text).
+
+`--dry-run` validates both configs and the URL placeholder, then prints the plan. `--budget-minutes` and `--grade-reserve-minutes` default to 120 and 10.
+
+**Cost per run (estimate, B300 $12.79/h with host):** about 1.2–1.8 h of server, $15–23, plus Daytona up to $13.84 (in practice a few dollars). That's 6 runs (2 models × 3 seeds), done one after another because Daytona's 30 slots are shared.

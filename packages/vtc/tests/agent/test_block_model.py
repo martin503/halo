@@ -1,6 +1,7 @@
 import httpx
+import pytest
 
-from vtc.agent.block_model import vllm_usage
+from vtc.agent.block_model import VllmTextModel, vllm_usage
 from vtc.providers.nebius import NebiusClient
 
 
@@ -54,3 +55,19 @@ def test_chat_client_follows_a_long_request_redirect_to_its_result() -> None:
         follow_redirects=True,
     )
     assert client.chat({}) == {'id': 'done', 'method': 'GET'}
+
+
+def test_vllm_text_model_sends_the_history_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('VLLM_API_KEY', 'k')
+    model = VllmTextModel(
+        model_name='thinkingmachines/Inkling-2-Mini',
+        context_tokens=95000,
+        url='https://vllm.example/v1/chat/completions',
+    )
+    history = [
+        {'role': 'system', 'content': 'S'},
+        {'role': 'user', 'content': 'issue'},
+        {'role': 'assistant', 'content': 'a'},
+        {'role': 'user', 'content': 'output'},
+    ]
+    assert model.prepare(history) == (history, [], {})

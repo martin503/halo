@@ -43,7 +43,38 @@ def main() -> None:
     judge.add_argument(
         '--allow-dirty', action='store_true', help='judge on a dirty tree (exploratory)'
     )
+    evaluate = commands.add_parser(
+        'eval', help='score one model in one command: serve it, run the tasks, grade (spends GPU)'
+    )
+    evaluate.add_argument(
+        'config', type=Path, help='configs/runs/<id>.yaml with url TUNNEL_URL/...'
+    )
+    evaluate.add_argument('--server', type=Path, required=True, help='configs/servers/<id>.yaml')
+    evaluate.add_argument('--seed', type=int, required=True)
+    evaluate.add_argument('--max-tasks', type=int, required=True, help='cap on instances started')
+    evaluate.add_argument(
+        '--budget-minutes', type=float, default=120.0, help='whole command, server start included'
+    )
+    evaluate.add_argument(
+        '--grade-reserve-minutes', type=float, default=10.0, help='kept for grading'
+    )
+    evaluate.add_argument('--dry-run', action='store_true', help='validate, print the plan only')
+    evaluate.add_argument(
+        '--allow-dirty', action='store_true', help='run on a dirty tree (exploratory)'
+    )
     args = parser.parse_args()
+    if args.command == 'eval':
+        from vtc.agent.final_eval import (
+            evaluate as evaluate_model,
+        )  # imports Modal and the run path
+
+        summary = evaluate_model(
+            args.config, args.server, args.seed, args.max_tasks, args.budget_minutes,
+            args.grade_reserve_minutes, args.allow_dirty, args.dry_run,
+        )  # fmt: skip
+        if summary is not None:
+            print(summary.model_dump_json(indent=2))
+        return
     if args.command == 'judge':
         from vtc.agent.judge import judge as judge_run
 

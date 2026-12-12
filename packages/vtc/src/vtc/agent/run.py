@@ -42,7 +42,10 @@ DAYTONA_ENVIRONMENT = 'vtc.agent.daytona_sandbox.DaytonaEnvironment'
 SWEBENCH_WORKDIR = '/testbed'  # where SWE-bench images hold the repository
 TEXT_MODEL_CLASS = 'vtc.agent.model.InklingTinkerModel'
 # Providers sampled through their own model class (the class name a run's model_class ends in).
-PROVIDER_MODEL_CLASSES = {'nebius': 'NebiusBlockModel', 'vllm': 'VllmBlockModel'}
+PROVIDER_MODEL_CLASSES = {
+    'nebius': ('NebiusBlockModel',),
+    'vllm': ('VllmBlockModel', 'VllmTextModel'),
+}
 
 # PLAN.md Phase 3: L0 is text mode; L1..L5 render more and more of the context.
 type Level = Literal['L0', 'L1', 'L2', 'L3', 'L4', 'L5']
@@ -126,10 +129,12 @@ class RunConfig(BaseModel):
     def _rendering_needs_render_config(self) -> 'RunConfig':
         if self.level != 'L0' and self.render_config is None:
             raise ValueError(f'level {self.level} needs a render_config')
-        for provider, model_class in PROVIDER_MODEL_CLASSES.items():
-            if (self.provider == provider) != self.model_class.endswith(f'.{model_class}'):
+        for provider, model_classes in PROVIDER_MODEL_CLASSES.items():
+            matches = any(self.model_class.endswith(f'.{c}') for c in model_classes)
+            if (self.provider == provider) != matches:
                 raise ValueError(
-                    f'provider {provider} goes with a {model_class} model class, and only it'
+                    f'provider {provider} goes with a {" or ".join(model_classes)} model class, '
+                    'and only it'
                 )
         return self
 

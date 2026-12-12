@@ -1,0 +1,8 @@
+# The final eval's server for the trained model (vtc eval --server): Inkling-2-Mini with grouped 62's adapter (experiments/261210_sft_mini200 `main_grouped` step 62, exported for vLLM by Halo's export_engine_adapter) on one Modal B300 (267.7 GiB: about 1.7x a B200's KV cache, which is what limits concurrent image-mode requests), behind a Modal tunnel.
+id: b300-grouped62
+gpu: B300
+cpu: 16
+memory_gib: 64
+adapter:
+  name: main_grouped-62
+  volume_path: runs/261210_sft_mini200/engine/main_grouped-62

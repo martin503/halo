@@ -178,6 +178,20 @@ class VllmBlockModel(NebiusBlockModel):
         return vllm_usage(response, prompt_tokens)
 
 
+class VllmTextModel(VllmBlockModel):
+    """Text mode (L0) on a self-hosted vLLM server: the history sent as it is (no pages, no
+    note in the system prompt), with `VllmBlockModel`'s client and token accounting. The final
+    eval's baseline: the base model as it runs without our rendering."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        # Skips BlockModel's block schedule (window, render config), which text mode has none of.
+        InklingTinkerModel.__init__(self, **kwargs)
+        self._client = self._build_client(kwargs)
+
+    def prepare(self, text_messages: list[MiniMessage]) -> Prepared:
+        return InklingTinkerModel.prepare(self, text_messages)
+
+
 def vllm_usage(response: dict[str, Any], prompt_tokens: int) -> dict:
     """Token usage of one vLLM call, with the server's prompt count beside ours."""
     reported = response.get('usage') or {}

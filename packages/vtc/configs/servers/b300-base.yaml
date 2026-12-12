@@ -1,0 +1,6 @@
+# The final eval's server for the base model (vtc eval --server): Inkling-2-Mini without an adapter (no LoRA) on one Modal B300, behind a Modal tunnel. Same image, GPU, host and vLLM settings as b300-grouped62.
+id: b300-base
+gpu: B300
+cpu: 16
+memory_gib: 64
+adapter: null

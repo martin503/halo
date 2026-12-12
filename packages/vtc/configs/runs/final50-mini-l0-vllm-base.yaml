@@ -1,0 +1,31 @@
+# FINAL EVAL BASELINE, 3 seeds (user decision 2026-12-12: the baseline is L0): the BASE model Inkling-2-Mini in plain text mode (L0: the whole history as text, no rendering) on swebench-verified-final50 (40 easy + 10 medium fresh SWE-bench Verified instances, longest-first; experiments/261211_final_eval/select_final50.py). Same server, sandboxes and limits as the trained model's final50-mini-images-w8-vllm-grouped62: vLLM on one Modal B300 behind a tunnel (configs/servers/b300-base.yaml, no LoRA), context capped at the same 95,000 tokens, effort high, 16,384-token replies, 250 steps, 95 min per instance, Daytona with 30 workers, the network blocked and the task env. Run by `vtc eval configs/runs/final50-mini-l0-vllm-base.yaml --server configs/servers/b300-base.yaml --seed <1|2|3> --max-tasks 50`, which fills in the URL below; the whole command is held to 120 min (unfinished instances count as unresolved).
+id: final50-mini-l0-vllm-base
+level: L0
+render_config: null
+model_class: vtc.agent.block_model.VllmTextModel
+model_options:
+  url: TUNNEL_URL/v1/chat/completions
+tasks: configs/tasks/swebench-verified-final50.yaml
+model: thinkingmachines/Inkling-2-Mini
+provider: vllm
+context_tokens: 95000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 5700
+workers: 30
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 6000
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "self-hosted vLLM on a Modal B300: billed by GPU time (vtc eval), not per token"

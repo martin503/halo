@@ -1,4 +1,4 @@
-# FINAL EVAL, 3 seeds (run with --seed 1, 2, 3, one after another; user decision 2026-12-11) (experiments/261211_final_b300): the locked recipe's checkpoint grouped 62 (261210_sft_mini200 `main_grouped` step 62, engine/main_grouped-62) on swebench-verified-final50 (40 easy + 10 medium fresh SWE-bench Verified instances, longest-first; experiments/261211_final_eval/select_final50.py), in the setting it is trained for: W = 8, old turns packed 7 at a time as stitch page IMAGES, context capped at 95k. Served by vLLM on one Modal B300 through a Modal tunnel (experiments/261211_final_b300/eval_server.py; the URL is set when the server is warm). Daytona sandboxes, 30 at all times, network blocked, task env. Each instance capped at 95 min; each seed's run is stopped at 118 min from its launch so it finishes within the competition's 2 h (unfinished instances count as unresolved).
+# FINAL EVAL, 3 seeds (run with --seed 1, 2, 3, one after another; user decision 2026-12-11) (experiments/261211_final_b300): the locked recipe's checkpoint grouped 62 (261210_sft_mini200 `main_grouped` step 62, engine/main_grouped-62) on swebench-verified-final50 (40 easy + 10 medium fresh SWE-bench Verified instances, longest-first; experiments/261211_final_eval/select_final50.py), in the setting it is trained for: W = 8, old turns packed 7 at a time as stitch page IMAGES, context capped at 95k. Run by `vtc eval configs/runs/final50-mini-images-w8-vllm-grouped62.yaml --server configs/servers/b300-grouped62.yaml --seed <1|2|3> --max-tasks 50`: it serves the model on one Modal B300 behind a tunnel and fills in the URL below. Daytona sandboxes, 30 at all times, network blocked, task env. Each instance capped at 95 min; the whole command (server start included) is held to 120 min: the run is stopped 10 min before that to leave time for grading (unfinished instances count as unresolved).
 id: final50-mini-images-w8-vllm-grouped62
 level: L3
 render_config: stitch-dejavu-12px-ls125-w60-c40-v0
@@ -31,4 +31,4 @@ prices:
   input: 0.0
   cached_input: 0.0
   output: 0.0
-  source: "self-hosted vLLM on a Modal B300: billed by GPU time (experiments/261211_final_b300/eval_server.py), not per token"
+  source: "self-hosted vLLM on a Modal B300: billed by GPU time (vtc eval), not per token"
