@@ -38,6 +38,11 @@ A coding agent re-sends its whole history every turn. We keep the latest turns a
 | completion tokens, seeds 1 / 2 / 3 | 936,212 / 1,044,835 / 1,031,618 | 1,302,391 / 1,535,293 / 1,776,819 |
 | eval command wall minutes, seeds 1 / 2 / 3 | 18.1 / 20.1 / 19.3 | 102.2 (before the fix) / 48.5 / 55.0 |
 
+## Writeup and post
+
+- Writeup: https://huggingface.co/spaces/m6rtine/vtc
+- Post on X: https://x.com/m6rcin53/status/2131762777916072107
+
 ## How to reproduce
 
 ```bash
@@ -53,7 +58,12 @@ cd packages/vtc && uv run vtc eval configs/runs/final50-mini-images-w8-vllm-grou
 
 ## What it builds on
 
-<!-- TBD: the same entries as builds_on in submission.yaml -->
+- [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent), the agent harness of every run.
+- [SWE-rebench V2.1](https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1) (CC-BY-4.0), the training tasks.
+- [SWE-bench Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified), the eval tasks and grading harness.
+- [Glyph](https://arxiv.org/abs/2510.17800): visual-text compression of long context.
+- [TraceLite](https://arxiv.org/abs/2610.28612): recent agent turns as text, older ones as images.
+- [CAPS](https://arxiv.org/abs/2608.08960): generate on text, train on rendered images.
 
 ## Limits
 

@@ -33,6 +33,11 @@
 - The adapter at the pinned commit `6f74a9d7…` downloads without a token, so the hub eval path needs no HF token.
 - `packages/vtc/README.md` was rewritten: setup, keys, `vtc eval`, the other commands, the training recipe, the layout.
 
+**Final (2026-12-12, user decisions):**
+- `finetune.post` is set to the X post, `builds_on` lists 6 entries (mini-swe-agent, SWE-rebench V2.1, SWE-bench Verified, Glyph, TraceLite, CAPS), and `final_review: true`.
+- No trajectories: the submission enters `ft-inkling` only; `trajectories` stays `[]`.
+- The staged, email-redacted archive of the session logs (`/tmp/claude-501/traj/`) was not uploaded.
+
 **Status (2026-12-12): prep only.** Nothing has been uploaded, published or written into `competition/`. Every publishing step (Hugging Face, public fork, writeup, X post) is the user's call. Cutoff: **Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC)**, per the `competition` branch tip `f46dfdbb`. The tip's template has the same keys as ours; only the comments changed.
 
 ## Blocking gaps (a submission without these is incomplete or can't be rerun)

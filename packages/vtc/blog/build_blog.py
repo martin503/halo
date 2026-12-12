@@ -687,7 +687,7 @@ def build_citation_html() -> str:
   year   = {{{DATA['author_year']}}},
   note   = {{White Circle Halo Competition (ft-inkling track)}}
 }}</code></pre>
-  <div class="team-lead">Team lead: @m6rtine</div>
+  <div class="team-lead">Team lead: @martin503</div>
 </div>
 """
 
@@ -2131,7 +2131,7 @@ figcaption strong {
       </p>
       {build_shuffled_vs_grouped_html()}
       <p>
-        I ran plenty of ablations: different training schedules, weighting based on big models' judgment (Kimi K3.1 Pro, Gemini Neon, GLM 5.4), more data, and different packing algorithms. None of these turned out to work better than the first fixed run (Grouped SFT), which already got close to the theoretical compression rate (1.78× vs 2.02×). To improve compression further, I would first tackle tasks designed for better reading (the model made almost 2× more calls than its teacher), longer training (let's be serious, this fine-tune is tiny), and RL on top of SFT. Here are the final evaluation results:
+        I ran plenty of ablations: different training schedules, weighting based on big models' judgment (Kimi K3.1 Pro, Gemini Neon, GLM 5.4), more data, and different packing algorithms. None of these turned out to work better than the first fixed run (Grouped SFT), which already got closer to the theoretical compression rate (1.78× vs 2.34×). To improve compression further, I would first tackle tasks designed for better reading (the model made almost 2× more calls than its teacher), longer training (let's be serious, this fine-tune is tiny), and RL on top of SFT. Here are the final evaluation results:
       </p>
       {build_final_results_html()}
       <p>

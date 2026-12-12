@@ -7,6 +7,7 @@ The package holds the renderer, the agent harness (mini-swe-agent, a bash tool, 
 - **Model:** [m6rtine/vtc](https://huggingface.co/m6rtine/vtc), with the adapter exported for vLLM in `vllm/` and the Halo checkpoint's adapter in `halo/`.
 - **Training data:** [datasets/m6rtine/vtc](https://huggingface.co/datasets/m6rtine/vtc): 991 SFT rows in training order, held-out rows, and the teacher runs they were built from.
 - **Training recipe:** [`recipes/grouped62/`](recipes/grouped62/README.md).
+- **Writeup:** [huggingface.co/spaces/m6rtine/vtc](https://huggingface.co/spaces/m6rtine/vtc).
 - **Plan and decision log:** [`PLAN.md`](PLAN.md). Each experiment's findings are in `experiments/<date>_<name>/README.md`.
 
 ## Result
