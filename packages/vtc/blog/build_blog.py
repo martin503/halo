@@ -37,13 +37,13 @@ from vtc.render.layouts.stitch import Cell, encode_sections, grid, wrap  # noqa:
 # =============================================================================
 DATA: dict[str, Any] = {
     # --- Draft inline slots (None renders as a highlighted [TBD] badge) ---
-    'title_compaction_x': None,  # e.g. '2.5'
-    'headline_max_compression': None,  # e.g. '3.2×'
-    'headline_avg_compression': None,  # e.g. '2.4×'
+    'title_compaction_x': '1.8',
+    'headline_max_compression': '3.86×',
+    'headline_avg_compression': '1.78×',
     'glyph_compression': '3–4× compression',  # arXiv:2510.17800 abstract
     'datagen_est_compression': '2.02×',  # prompt-only peak ratio: L0 (24,635) / teacher-if-rendered (12,192) on 12 easy15 tasks
-    'final_dataset_stats': '404 trajectories, 2,127 rows, 41.6M tokens',  # will update after true final run
-    'small_samples_count': '21',  # will update after true final run
+    'final_dataset_stats': '192 trajectories, 991 rows, 19.2M tokens',
+    'final_avg_rows_per_task': '5.2',  # 991 / 192 = 5.16
     'skills_image_trend_note': 'Skill.png',  # arXiv:2611.26296 (Nov 2026) — see References
     # --- Author / links ---
     'author_name': 'Marcin Mazur',
@@ -93,7 +93,7 @@ DATA: dict[str, Any] = {
             'highlight': False,
         },
         {
-            'name': 'Shuffled SFT — ckpt 65',
+            'name': 'Shuffled SFT',
             'resolved': '11 / 12',
             'calls': 521,
             'completion': 184029,
@@ -102,7 +102,7 @@ DATA: dict[str, Any] = {
             'highlight': False,
         },
         {
-            'name': 'Grouped SFT — ckpt 62',
+            'name': 'Grouped SFT',
             'resolved': '11 / 12',
             'calls': 318,
             'completion': 77039,
@@ -111,56 +111,38 @@ DATA: dict[str, Any] = {
             'highlight': True,
         },
     ],
-    # --- Final 2-stage training results (SWE-bench Verified final100 + 30m20) ---
+    # --- Final eval results (50 held-out SWE-bench Verified: 40 easy + 10 medium, 3 seeds base & grouped62, 1 seed teacher) ---
+    # For grouped62 seed 1, 2 medium tasks (django-13344, sympy-19495) timed out on the pre-uuid upload path;
+    # their seed-1 metrics use their seed 2-3 means (unresolved in all seeds; conservative vs truncated logs).
     'final_results': [
         {
-            'arm': 'Base Mini — text (baseline)',
-            'eval_set': '100 held-out',
-            'resolved': '88 / 100',
+            'arm': 'text (baseline)',
+            'seeds': '3 seeds',
+            'resolved': '40.7 / 50',
+            'calls': '2,039',
+            'completion': '1,004,222',
+            'avg_peak': '43,744',
             'compression': '1.00×',
-            'calls_med': None,
-            'peak_med': None,
-            'heldout_loss': '0.5010',
             'highlight': False,
         },
         {
-            'arm': 'Base Mini — text w8 (teacher)',
-            'eval_set': '100 held-out',
-            'resolved': '85 / 100',
-            'compression': '—',
-            'calls_med': '30',
-            'peak_med': '40,818',
-            'heldout_loss': '—',
+            'arm': 'text w8 (teacher)',
+            'seeds': '1 seed',
+            'resolved': '41 / 50',
+            'calls': '1,774',
+            'completion': '886,949',
+            'avg_peak': '49,445',
+            'compression': '0.88×',
             'highlight': False,
         },
         {
-            'arm': 'Base Mini — image w8',
-            'eval_set': '100 held-out',
-            'resolved': None,
-            'compression': None,
-            'calls_med': None,
-            'peak_med': None,
-            'heldout_loss': '0.5010',
-            'highlight': False,
-        },
-        {
-            'arm': 'Stage 1 checkpoint (step 58)',
-            'eval_set': 'held-out',
-            'resolved': None,
-            'compression': None,
-            'calls_med': None,
-            'peak_med': None,
-            'heldout_loss': None,
-            'highlight': False,
-        },
-        {
-            'arm': 'Final checkpoint (step 132)',
-            'eval_set': '100 held-out',
-            'resolved': None,
-            'compression': None,
-            'calls_med': None,
-            'peak_med': None,
-            'heldout_loss': None,
+            'arm': 'Grouped SFT (image w8)',
+            'seeds': '3 seeds*',
+            'resolved': '39.0 / 50',
+            'calls': '3,310',
+            'completion': '1,552,963',
+            'avg_peak': '24,635',
+            'compression': '1.78×',
             'highlight': True,
         },
     ],
@@ -435,7 +417,7 @@ def build_grouped_comparison_svg() -> str:
     for idx, r in enumerate(rows):
         y = margin_t + idx * row_h
         w = (r['avg_peak'] / max_peak) * bar_max_w
-        fill = '#194bd7' if r['highlight'] else ('#cd1414' if 'ckpt 65' in r['name'] else '#94a3b8')
+        fill = '#194bd7' if r['highlight'] else ('#cd1414' if 'Shuffled' in r['name'] else '#94a3b8')
         text_cls = 'svg-label-bold' if r['highlight'] else 'svg-label'
         parts.append(
             f'<text x="{margin_l - 10}" y="{y + 15}" text-anchor="end" class="{text_cls}">'
@@ -585,12 +567,12 @@ def build_final_results_html() -> str:
         rows_html.append(
             f'<tr{tr_cls}>'
             f'<td>{html.escape(r["arm"])}</td>'
-            f'<td><code>{html.escape(r["eval_set"])}</code></td>'
+            f'<td class="seeds-col"><code>{html.escape(r["seeds"])}</code></td>'
             f'<td class="num">{fmt_cell(r["resolved"])}</td>'
+            f'<td class="num">{fmt_cell(r["calls"])}</td>'
+            f'<td class="num">{fmt_cell(r["completion"])}</td>'
+            f'<td class="num">{fmt_cell(r["avg_peak"])}</td>'
             f'<td class="num">{fmt_cell(r["compression"])}</td>'
-            f'<td class="num">{fmt_cell(r["calls_med"])}</td>'
-            f'<td class="num">{fmt_cell(r["peak_med"])}</td>'
-            f'<td class="num">{fmt_cell(r["heldout_loss"])}</td>'
             f'</tr>'
         )
     return f"""
@@ -599,13 +581,13 @@ def build_final_results_html() -> str:
     <table class="data-table compact">
       <thead>
         <tr>
-          <th>Model / Checkpoint</th>
-          <th>Eval set</th>
-          <th class="num">Resolved</th>
-          <th class="num">Comp.</th>
+          <th>Run</th>
+          <th class="seeds-col">Seeds</th>
+          <th class="num">Score</th>
           <th class="num">Calls</th>
-          <th class="num">Peak ctx</th>
-          <th class="num">Loss</th>
+          <th class="num">Completion tokens</th>
+          <th class="num">Avg peak ctx</th>
+          <th class="num">Compression</th>
         </tr>
       </thead>
       <tbody>
@@ -614,7 +596,7 @@ def build_final_results_html() -> str:
     </table>
   </div>
   <figcaption>
-    <strong>Table 3.</strong> Final 2-stage SFT run results (Stage 1 checkpoint at step 58 and final checkpoint at step 132) against baselines on 100 fresh held-out SWE-bench Verified tasks (seed <code>20261211</code>; 0 repo overlap with training).
+    <strong>Table 3.</strong> Final evaluation on 50 fresh held-out SWE-bench Verified tasks (40 easy, 10 medium; 0 repo overlap with training), reported as per-seed means. Easy tasks are those <code>text w8 (teacher)</code> finished within a 65k-token context window; medium tasks overflowed 65k and finished within 150k (sampled regardless of pass/fail). <sup>*</sup>In Grouped SFT seed 1, two medium tasks timed out before the page-ID caching fix and use their seed 2–3 means (unresolved across all seeds).
   </figcaption>
 </figure>
 """
@@ -905,11 +887,11 @@ def build_appendix_html() -> str:
         <tr><td>Model &amp; revision</td><td><code>thinkingmachines/Inkling-2-Mini</code> @ <code>fcd43a4241eb71e9f56f5f4d4bb125438cc613d9</code></td></tr>
         <tr><td>Hardware &amp; image</td><td>1× NVIDIA H200 (140.4 GiB) on Modal · <code>halo:hopper-1.3.0</code></td></tr>
         <tr><td>PEFT / LoRA</td><td><code>r = 16</code>, <code>alpha = 32</code>, <code>dropout = 0.0</code> on text attention (q/k/v/r/o), attention output gate, and native grouped routed experts</td></tr>
-        <tr><td>Loss &amp; memory</td><td>Fused linear cross-entropy, reentrant gradient checkpointing, no packing, <code>max_length: 60000</code></td></tr>
-        <tr><td>Batching &amp; sampler</td><td>Micro-batch <code>1</code>, gradient accumulation <code>16</code>, sequential sampler over exact 16-row windows of whole trajectories (0 split trajectories)</td></tr>
-        <tr><td>LR schedule</td><td>Peak LR <code>3e-4</code>, warmup-stable-decay: <code>10</code> warmup + <code>48</code> stable (Stage 1 = 58 steps), <code>74</code> cosine decay (Stage 2) → <strong>132 steps</strong> (1 epoch)</td></tr>
-        <tr><td>Dataset</td><td>403 trajectories trained (2,112 rows, 41.25M tokens; Stage 1: 190 Mini trajs / 928 rows; Stage 2: 213 trajs / 1,184 rows incl. 21 Small trajs); 162 turns masked with weight 0; 8 held-out Mini trajs (60 rows)</td></tr>
-        <tr><td>Seeds</td><td><code>20261210</code> (training) · <code>20261211</code> (window packing order)</td></tr>
+        <tr><td>Loss &amp; memory</td><td>Fused linear cross-entropy, reentrant gradient checkpointing, no packing, <code>max_length: 52000</code></td></tr>
+        <tr><td>Batching &amp; sampler</td><td>Micro-batch <code>1</code>, gradient accumulation <code>16</code>, sequential sampler over greedily grouped 16-row trajectory windows (61 full windows + 15-row final window; mean 3.1 trajectories/window)</td></tr>
+        <tr><td>LR schedule</td><td>Peak LR <code>3e-4</code>, <code>constant_with_warmup</code> (<code>10</code> warmup steps) → <strong>62 steps</strong> (1 epoch)</td></tr>
+        <tr><td>Dataset</td><td>192 Mini trajectories (991 rows, 19.2M tokens; 503 easy / 488 medium rows); carried turns masked with weight 0; 8 held-out Mini trajectories (60 rows, 1.2M tokens)</td></tr>
+        <tr><td>Seed</td><td><code>20261210</code></td></tr>
       </tbody>
     </table>
   </div>
@@ -1007,7 +989,7 @@ def build_appendix_html() -> str:
           <td>Auxiliary teacher</td>
           <td><code>thinkingmachines/Inkling-2-Small</code></td>
           <td>Tinker &amp; Nebius Token Factory (NVFP4)</td>
-          <td>21 hard-tier traces</td>
+          <td>Layout sweeps &amp; ablations</td>
         </tr>
         <tr>
           <td>Judge models</td>
@@ -1031,7 +1013,7 @@ def build_appendix_html() -> str:
           <td>Eval benchmark</td>
           <td><code>princeton-nlp/SWE-bench_Verified</code></td>
           <td>HF rev <code>c104f840cc67f8b6eec6f759ebc8b2693d585d4a</code></td>
-          <td>MIT (100 fresh tasks)</td>
+          <td>MIT (50 held-out tasks, 3 seeds)</td>
         </tr>
         <tr>
           <td>Training framework</td>
@@ -1068,11 +1050,11 @@ def build_html(anim_payload: dict[str, Any]) -> str:
     glyph_comp = fmt_slot(DATA['glyph_compression'], 'compression numbers')
     datagen_est = fmt_slot(DATA['datagen_est_compression'], 'TBD')
     final_stats = html.escape(str(DATA['final_dataset_stats']))
-    small_n = fmt_slot(DATA['small_samples_count'], '21?')
+    avg_rows = html.escape(str(DATA['final_avg_rows_per_task']))
     skills_note = fmt_slot(DATA['skills_image_trend_note'], 'idk who started that trend')
 
     page_title = (
-        "Compute providers hate them: with this simple trick you won't need to compact ever again"
+        f'Model API providers hate them: with this simple trick you will compact {DATA["title_compaction_x"]}× less often'
     )
     anim_json = json.dumps(anim_payload, separators=(',', ':'))
 
@@ -1319,6 +1301,11 @@ figcaption strong {
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.data-table .seeds-col {
+  white-space: nowrap;
+  min-width: 84px;
 }
 
 .data-table tr.row-highlight td {
@@ -2067,14 +2054,14 @@ figcaption strong {
   <article class="article">
     <header class="post-header">
       <h1 class="post-title">
-        Compute providers hate them: with this simple trick you won't need to compact ever again (or at least {title_x}× less)
+        Model API providers hate them: with this simple trick you will compact {title_x}× less often
       </h1>
     </header>
 
     <section id="motivation">
       <h2>Motivation and numbers</h2>
       <p>
-        Let's start with the numbers, cause I'm proud of them: compression up to {max_comp} on longer tasks and {avg_comp} on average, with no loss on SWE tasks (<a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified" target="_blank" rel="noopener">SWE-bench Verified</a>). The trick I used to get these results has been well known in the multimodal community for a while. The <a href="https://arxiv.org/abs/2510.17800" target="_blank" rel="noopener">Glyph</a> paper came out in 2025 and absolutely smoked tokenizers, achieving {glyph_comp} (measured as the ratio of tokens at peak context length). After that, a couple of follow-ups refined or adapted the idea of using image tokens instead of text tokens: <a href="https://arxiv.org/abs/2510.18234" target="_blank" rel="noopener">DeepSeek-OCR</a>, <a href="https://arxiv.org/abs/2610.28612" target="_blank" rel="noopener">TraceLite</a>, and <a href="https://arxiv.org/abs/2608.08960" target="_blank" rel="noopener">CAPS</a>. This solution adapts TraceLite's approach, keeping the most recent turns as text tokens while rendering older ones as images (in the spirit of <a href="https://x.com/p_nawrot/status/2129972232269033906?s=20" target="_blank" rel="noopener">this tweet</a>), and CAPS's approach of &ldquo;generate on text, train on rendered images&rdquo;, which will turn out to be a no-brainer in the next sections.
+        Let's start with the numbers, cause I'm proud of them: compression up to {max_comp} on longer tasks and {avg_comp} on average, with minimal loss on SWE tasks (39.0 vs 40.7 / 50 on <a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified" target="_blank" rel="noopener">SWE-bench Verified</a>). The trick I used to get these results has been well known in the multimodal community for a while. The <a href="https://arxiv.org/abs/2510.17800" target="_blank" rel="noopener">Glyph</a> paper came out in 2025 and absolutely smoked tokenizers, achieving {glyph_comp} (measured as the ratio of tokens at peak context length). After that, a couple of follow-ups refined or adapted the idea of using image tokens instead of text tokens: <a href="https://arxiv.org/abs/2510.18234" target="_blank" rel="noopener">DeepSeek-OCR</a>, <a href="https://arxiv.org/abs/2610.28612" target="_blank" rel="noopener">TraceLite</a>, and <a href="https://arxiv.org/abs/2608.08960" target="_blank" rel="noopener">CAPS</a>. This solution adapts TraceLite's approach, keeping the most recent turns as text tokens while rendering older ones as images (in the spirit of <a href="https://x.com/p_nawrot/status/2129972232269033906?s=20" target="_blank" rel="noopener">this tweet</a>), and CAPS's approach of &ldquo;generate on text, train on rendered images&rdquo;, which will turn out to be a no-brainer in the next sections.
       </p>
     </section>
 
@@ -2119,13 +2106,16 @@ figcaption strong {
       </p>
       {build_w8_animation_html()}
       <p>
-        As you can see, inference folds context every 8 turns, so each solved task produces more than one SFT row. To be exact, in the final run I had {final_stats}, which averages more than 5 SFT samples per task instead of 1 in standard training. That explains the awful first run, which shuffled rows randomly without keeping all rows from the same task in one batch. A follow-up run fixed that, and I immediately saw a huge improvement:
+        As you can see, inference folds context every 8 turns, so each solved task produces more than one SFT row. To be exact, in the final run I had {final_stats}, which averages {avg_rows} SFT samples per task instead of 1 in standard training. That explains the awful first run, which shuffled rows randomly without keeping all rows from the same task in one batch. A follow-up run fixed that, and I immediately saw a huge improvement:
       </p>
       {build_shuffled_vs_grouped_html()}
       <p>
-        The final training run had 2 stages: the first 58 steps with a 10-step warmup, and the last 75 steps with cosine decay. I lied a little in Data gen about pure self-distillation, sorry about that: {small_n} samples come from Small to include harder tasks with a bigger context window. The final dataset was also filtered with Kimi K3.1 Pro and Gemini Neon, which removed 12 tasks and set zero loss weight on assistant turns with issues like fix hunting. Here are the results of the final run:
+        I ran plenty of ablations: different training schedules, weighting based on big models' judgment (Kimi K3.1 Pro, Gemini Neon, GLM 5.4), more data, and different packing algorithms. None of these turned out to work better than the first fixed run (Grouped SFT), which already got close to the theoretical compression rate (1.78× vs 2.02×). To improve compression further, I would first tackle tasks designed for better reading (the model made more calls than the baseline), longer training (let's be serious, this fine-tune is tiny), and RL on top of SFT. Here are the final evaluation results:
       </p>
       {build_final_results_html()}
+      <p>
+        Even though compression looks pretty cool, there are also some downsides of this method. As you can see, the best model does 62% more calls and uses 55% more completion tokens than the baseline, which unfortunately means more money spent. Inference is also slower, which is expected, cause we need to prefill almost every token we decoded. Nevertheless, I expect that improvements mentioned above should help with overgeneration.
+      </p>
     </section>
 
     <section id="final-remarks">
