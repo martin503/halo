@@ -1,0 +1,11 @@
+# b300-grouped62 with everything from the Hugging Face Hub (source: hub): the base model, and grouped 62's adapter exported for vLLM (subfolder vllm/ of m6rtine/vtc, pinned to the commit that uploaded it; byte-identical to the volume's runs/261210_sft_mini200/engine/main_grouped-62). Downloaded into the Modal volume vtc-eval-hub, created on first use, so the eval runs in any Modal account. Needs a Modal secret `vllm-eval` holding VLLM_API_KEY, and the same key in the shell running vtc eval.
+id: b300-grouped62-hub
+gpu: B300
+cpu: 16
+memory_gib: 64
+adapter:
+  name: main_grouped-62
+  hub_repo: m6rtine/vtc
+  hub_revision: 6f74a9d7f83ec1e8955899916864d998d65c360d
+  hub_subfolder: vllm
+source: hub

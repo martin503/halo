@@ -4,6 +4,9 @@ experiments/**
 !experiments/**/
 !experiments/*/README.md
 
+# Recipes (the code that built and trained a released model) are tracked; their outputs are not.
+recipes/*/out/
+
 # Raw run records (per-task JSON, trajectories) and built datasets go to HF Hub, not git.
 # Committed summaries live in results/.
 /runs/

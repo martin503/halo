@@ -44,7 +44,7 @@ dev = [
 [tool.ruff]
 line-length = 99
 target-version = "py312"
-extend-exclude = ["experiments", "tests/fixtures"]
+extend-exclude = ["experiments", "recipes", "tests/fixtures"]
 
 [tool.ruff.format]
 quote-style = "single"
@@ -60,7 +60,7 @@ select = [
 ignore = []
 
 [tool.ty.src]
-exclude = ["experiments", "tests/fixtures"]
+exclude = ["experiments", "recipes", "tests/fixtures"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -146,7 +146,18 @@ DATA: dict[str, Any] = {
             'highlight': True,
         },
     ],
-    'reproduce_command': None,  # final one-line reproduce command from submission.yaml
+    'reproduce_command': (
+        'git clone -b work https://github.com/martin503/halo.git\n'
+        'cd halo/packages/vtc\n'
+        '\n'
+        '# Training (1x H200 on Modal)\n'
+        'uv run modal run recipes/grouped62/modal_app.py --only prep_grouped --max-runs 1\n'
+        'uv run modal run --detach recipes/grouped62/modal_app.py --only main_grouped --max-runs 1\n'
+        '\n'
+        '# Evaluation (1x B300 on Modal + Daytona, 50 held-out SWE-bench Verified tasks; repeat for --seed 1 2 3)\n'
+        'uv run vtc eval configs/runs/final50-mini-l0-vllm-base.yaml --server configs/servers/b300-base-hub.yaml --seed 1 --max-tasks 50\n'
+        'uv run vtc eval configs/runs/final50-mini-images-w8-vllm-grouped62.yaml --server configs/servers/b300-grouped62-hub.yaml --seed 1 --max-tasks 50'
+    ),
 }
 
 # =============================================================================
@@ -676,6 +687,7 @@ def build_citation_html() -> str:
   year   = {{{DATA['author_year']}}},
   note   = {{White Circle Halo Competition (ft-inkling track)}}
 }}</code></pre>
+  <div class="team-lead">Team lead: @m6rtine</div>
 </div>
 """
 
@@ -874,7 +886,10 @@ def build_appendix_html() -> str:
     </table>
   </div>
 
-  <h3 id="appendix-hyperparams">A.5 Final training hyperparameters and command</h3>
+  <h3 id="appendix-hyperparams">A.5 Reproduction</h3>
+  <p>
+    All Halo changes, data-generation scripts, rendering configs, and evaluation recipes live in <a href="https://github.com/martin503/halo/tree/work" target="_blank" rel="noopener">github.com/martin503/halo</a> (branch <code>work</code>), and the released Grouped SFT adapter is hosted at <a href="https://huggingface.co/m6rtine/vtc" target="_blank" rel="noopener">huggingface.co/m6rtine/vtc</a>.
+  </p>
   <div class="table-wrap">
     <table class="data-table compact kv-table">
       <thead>
@@ -911,9 +926,9 @@ def build_appendix_html() -> str:
       <tbody>
         <tr>
           <td><strong>Modal</strong></td>
-          <td>Halo LoRA SFT on 1× H200 (plus 2× H200 memory sweeps), Halo CPU/GPU test suites, B200 vLLM LoRA eval server, early SWE-bench sandboxes</td>
-          <td class="num">$168.58</td>
-          <td>Fast container launches over the official Halo Hopper image, persistent volume storage for weights/checkpoints, and B200 SM100 availability required for Inkling-2-Mini expert LoRA serving</td>
+          <td>Halo LoRA SFT on 1× H200 (plus 2× H200 memory sweeps), Halo CPU/GPU test suites, B200 &amp; B300 vLLM LoRA eval servers, early SWE-bench sandboxes</td>
+          <td class="num">$256.79</td>
+          <td>Fast container launches over the official Halo Hopper image, persistent volume storage for weights/checkpoints, and B200/B300 (SM100/SM103) availability required for Inkling-2-Mini expert LoRA serving</td>
         </tr>
         <tr>
           <td><strong>Nebius Token Factory</strong></td>
@@ -924,14 +939,20 @@ def build_appendix_html() -> str:
         <tr>
           <td><strong>Daytona</strong></td>
           <td>Offline Docker sandboxes for SWE-rebench V2.1 data generation, SWE-bench Verified evaluations, and test grading</td>
-          <td class="num">$62.62</td>
-          <td>Built-in outbound network blocking without patching task images, clean bash conda environment activation, and up to 24 concurrent sandboxes</td>
+          <td class="num">$77.02</td>
+          <td>Built-in outbound network blocking without patching task images, clean bash conda environment activation, and up to 30 concurrent sandboxes</td>
         </tr>
         <tr>
           <td><strong>Tinker</strong></td>
           <td>Inkling-2-Mini free (65k) &amp; paid (262k) sampling and early Inkling-2-Small layout sweeps</td>
-          <td class="num">$50.73</td>
+          <td class="num">$58.66</td>
           <td>Token-level prompt API matching the local processor exactly, image prefix caching, and a free 65k tier for probes and easy-tier generation</td>
+        </tr>
+        <tr>
+          <td><strong>Hugging Face</strong></td>
+          <td>HF Jobs (1× H200 parity &amp; ablation training runs), base model weights, SWE-rebench V2.1 / SWE-bench Verified datasets, public adapter &amp; dataset hosting, and this static Space</td>
+          <td class="num">$14.77</td>
+          <td>On-demand H200 training via HF Jobs plus public distribution for weights, datasets, and writeup</td>
         </tr>
         <tr>
           <td><strong>Baseten</strong></td>
@@ -949,18 +970,12 @@ def build_appendix_html() -> str:
           <td><strong>Weights &amp; Biases</strong></td>
           <td>Training &amp; held-out eval loss, gradient norms, throughput, and GPU memory logging</td>
           <td class="num">$0.00</td>
-          <td>Live monitoring of gradient spikes, held-out loss plateaus, and two-stage LR schedule</td>
-        </tr>
-        <tr>
-          <td><strong>Hugging Face</strong></td>
-          <td>Base model weights, SWE-rebench V2.1 / SWE-bench Verified datasets, public adapter &amp; dataset hosting, and this static Space</td>
-          <td class="num">$0.00</td>
-          <td>Public distribution for weights, datasets, and writeup</td>
+          <td>Live monitoring of gradient spikes, held-out loss plateaus, and training schedules</td>
         </tr>
         <tr class="row-highlight">
           <td><strong>Total</strong></td>
           <td>All compute, inference, judging, and sandbox runs</td>
-          <td class="num"><strong>$415.50</strong></td>
+          <td class="num"><strong>$540.81</strong></td>
           <td></td>
         </tr>
       </tbody>
@@ -1432,6 +1447,12 @@ figcaption strong {
   letter-spacing: 0.06em;
   color: var(--ink-muted);
   margin-bottom: 6px;
+}
+
+.team-lead {
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  margin-top: -10px;
 }
 
 /* Appendix */
@@ -2061,7 +2082,7 @@ figcaption strong {
     <section id="motivation">
       <h2>Motivation and numbers</h2>
       <p>
-        Let's start with the numbers, cause I'm proud of them: compression up to {max_comp} on longer tasks and {avg_comp} on average, with minimal loss on SWE tasks (39.0 vs 40.7 / 50 on <a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified" target="_blank" rel="noopener">SWE-bench Verified</a>). The trick I used to get these results has been well known in the multimodal community for a while. The <a href="https://arxiv.org/abs/2510.17800" target="_blank" rel="noopener">Glyph</a> paper came out in 2025 and absolutely smoked tokenizers, achieving {glyph_comp} (measured as the ratio of tokens at peak context length). After that, a couple of follow-ups refined or adapted the idea of using image tokens instead of text tokens: <a href="https://arxiv.org/abs/2510.18234" target="_blank" rel="noopener">DeepSeek-OCR</a>, <a href="https://arxiv.org/abs/2610.28612" target="_blank" rel="noopener">TraceLite</a>, and <a href="https://arxiv.org/abs/2608.08960" target="_blank" rel="noopener">CAPS</a>. This solution adapts TraceLite's approach, keeping the most recent turns as text tokens while rendering older ones as images (in the spirit of <a href="https://x.com/p_nawrot/status/2129972232269033906?s=20" target="_blank" rel="noopener">this tweet</a>), and CAPS's approach of &ldquo;generate on text, train on rendered images&rdquo;, which will turn out to be a no-brainer in the next sections.
+        Let's start with the numbers, cause I'm proud of them: compression up to {max_comp} on longer tasks and {avg_comp} on average (measured here as the ratio of tokens at peak context length), with minimal loss on SWE tasks (39.0 vs 40.7 / 50 on <a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified" target="_blank" rel="noopener">SWE-bench Verified</a>). The trick I used to get these results has been well known in the multimodal community for a while. The <a href="https://arxiv.org/abs/2510.17800" target="_blank" rel="noopener">Glyph</a> paper came out in 2025 and absolutely smoked tokenizers, achieving {glyph_comp}. After that, a couple of follow-ups refined or adapted the idea of using image tokens instead of text tokens: <a href="https://arxiv.org/abs/2510.18234" target="_blank" rel="noopener">DeepSeek-OCR</a>, <a href="https://arxiv.org/abs/2610.28612" target="_blank" rel="noopener">TraceLite</a>, and <a href="https://arxiv.org/abs/2608.08960" target="_blank" rel="noopener">CAPS</a>. This solution adapts TraceLite's approach, keeping the most recent turns as text tokens while rendering older ones as images (in the spirit of <a href="https://x.com/p_nawrot/status/2129972232269033906?s=20" target="_blank" rel="noopener">this tweet</a>), and CAPS's approach of &ldquo;generate on text, train on rendered images&rdquo;, which will turn out to be a no-brainer in the next sections.
       </p>
     </section>
 
@@ -2087,7 +2108,7 @@ figcaption strong {
         <li>Cut it horizontally and pack it into multiple columns.</li>
       </ol>
       <p>
-        I omitted a few nuances, like escaping characters the font doesn't support and coloring the brackets so they aren't confused with Python slices. I tried several layouts (smaller fonts, tighter line spacing, different markers, different color schemes), and the one above turned out to be the best. If you're curious about those experiments, check the <a href="#appendix-layouts">appendix</a>.
+        I omitted a few nuances, like escaping characters the font doesn't support and coloring the brackets so they aren't confused with Python slices. I tried several layouts (smaller fonts, tighter line spacing, different markers, different color schemes), and the one above turned out to work best for Mini. If you're curious about those experiments, check the <a href="#appendix-layouts">appendix</a>.
       </p>
       {build_render_config_card_html()}
     </section>
@@ -2095,7 +2116,7 @@ figcaption strong {
     <section id="data-gen">
       <h2>Data gen</h2>
       <p>
-        The initial plan was to run <a href="https://huggingface.co/thinkingmachines/Inkling-2-Small" target="_blank" rel="noopener">Inkling-2-Small</a> (Small) on rendered images, cause it already got pretty good compression compared to text Mini. However, when I ran Mini on the unrendered text from the W8 pipeline (stopping before step 3), it still solved tasks very well, and rendering those conversations gave decent compression ({datagen_est}). Early training runs with this approach confirmed that you don't actually need assistant traces generated on rendered images (as already shown in the CAPS paper). I thought self-distillation was a much more interesting approach than distilling from a bigger model (and I definitely wasn't low on credits), plus the data has a better chance of staying on-policy (though that's debatable, cause Small is from the same family and saw the exact same rendered image context). The training data comes from <a href="https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1" target="_blank" rel="noopener">SWE-rebench-V2.1</a>, filtered to Python repos that do NOT appear in SWE-bench Verified.
+        The initial plan was to run <a href="https://huggingface.co/thinkingmachines/Inkling-2-Small" target="_blank" rel="noopener">Inkling-2-Small</a> (Small) on rendered images, cause it already got pretty good compression compared to text Mini. However, when I ran Mini on the unrendered text from the W8 pipeline (stopping before step 3), it still solved tasks very well, and rendering those conversations gave decent compression ({datagen_est}). Early training runs with this approach confirmed that you don't actually need assistant traces generated on rendered images (as already shown in the CAPS paper). I thought self-distillation was a much more interesting approach than distilling from a bigger model (and I definitely wasn't low on credits), plus the data has a better chance of staying on-policy (though that's debatable, cause Small is from the same family and would see the exact same rendered image context). The training data comes from <a href="https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1" target="_blank" rel="noopener">SWE-rebench-V2.1</a>, filtered to Python repos that do NOT appear in SWE-bench Verified.
       </p>
     </section>
 
@@ -2106,29 +2127,29 @@ figcaption strong {
       </p>
       {build_w8_animation_html()}
       <p>
-        As you can see, inference folds context every 8 turns, so each solved task produces more than one SFT row. To be exact, in the final run I had {final_stats}, which averages {avg_rows} SFT samples per task instead of 1 in standard training. That explains the awful first run, which shuffled rows randomly without keeping all rows from the same task in one batch. A follow-up run fixed that, and I immediately saw a huge improvement:
+        As you can see, inference folds context every 8 turns, so each solved task produces more than one SFT row. To be exact, in the final run I had {final_stats}, which averages {avg_rows} SFT samples per task instead of 1 in standard training. That explains the awful first run, which shuffled rows randomly without keeping all rows from the same task in one batch. A follow-up run fixed that, and we can immediately see a huge improvement:
       </p>
       {build_shuffled_vs_grouped_html()}
       <p>
-        I ran plenty of ablations: different training schedules, weighting based on big models' judgment (Kimi K3.1 Pro, Gemini Neon, GLM 5.4), more data, and different packing algorithms. None of these turned out to work better than the first fixed run (Grouped SFT), which already got close to the theoretical compression rate (1.78× vs 2.02×). To improve compression further, I would first tackle tasks designed for better reading (the model made more calls than the baseline), longer training (let's be serious, this fine-tune is tiny), and RL on top of SFT. Here are the final evaluation results:
+        I ran plenty of ablations: different training schedules, weighting based on big models' judgment (Kimi K3.1 Pro, Gemini Neon, GLM 5.4), more data, and different packing algorithms. None of these turned out to work better than the first fixed run (Grouped SFT), which already got close to the theoretical compression rate (1.78× vs 2.02×). To improve compression further, I would first tackle tasks designed for better reading (the model made almost 2× more calls than its teacher), longer training (let's be serious, this fine-tune is tiny), and RL on top of SFT. Here are the final evaluation results:
       </p>
       {build_final_results_html()}
       <p>
-        Even though compression looks pretty cool, there are also some downsides of this method. As you can see, the best model does 62% more calls and uses 55% more completion tokens than the baseline, which unfortunately means more money spent. Inference is also slower, which is expected, cause we need to prefill almost every token we decoded. Nevertheless, I expect that improvements mentioned above should help with overgeneration.
+        Even though compression looks pretty cool, there are also some downsides of this method. As you can see, the best model does 62% more calls and uses 55% more completion tokens than the baseline, which unfortunately means more money spent. Inference is also slower, which is expected, cause we need to prefill almost every token we decoded. Nevertheless, I expect that improvements mentioned above should help with excessive calling.
       </p>
     </section>
 
     <section id="final-remarks">
       <h2>Final remarks, another motivation</h2>
       <p>
-        I hope this post got you excited enough to read the Glyph paper yourself or dive deeper into the multimodal space! The first time I thought about doing image-based context compression for this competition was when I remembered people using images for skills (<a href="https://arxiv.org/abs/2611.26296" target="_blank" rel="noopener">{skills_note}</a>). In hindsight, it's pretty obvious this was my subject. I believe Glyph-like work is the first step toward end-to-end multimodal models, which are my holy grail. To be clear, a separate encoder for each modality connected to an LLM backbone with a separate VQ-VAE decoder for each modality again is not what I meant. I believe end-to-end multimodal will be achieved through single-modality processing: <a href="https://qwen.ai/blog?id=qwen-svg" target="_blank" rel="noopener">&ldquo;everything is code&rdquo;</a> for LLM, or <a href="https://arxiv.org/abs/2611.22820" target="_blank" rel="noopener">&ldquo;everything is an image&rdquo;</a> for diffusion. Okay, I think that's enough yapping from me for today.
+        I hope this post got you excited enough to read the Glyph paper yourself or dive deeper into the multimodal space! The first time I thought about doing image-based context compression for this competition was when I remembered people using images for skills (<a href="https://arxiv.org/abs/2611.26296" target="_blank" rel="noopener">{skills_note}</a>). In hindsight, it's pretty obvious this was my subject. I believe Glyph-like work is the first step toward end-to-end multimodal models, which are my holy grail. To be clear, a separate encoder for each modality connected to an LLM backbone with a separate VQ-VAE decoder for each modality again is not what I mean. I believe end-to-end multimodal will be achieved through single-modality processing: <a href="https://qwen.ai/blog?id=qwen-svg" target="_blank" rel="noopener">&ldquo;everything is code&rdquo;</a> for LLM, or <a href="https://arxiv.org/abs/2611.22820" target="_blank" rel="noopener">&ldquo;everything is an image&rdquo;</a> for diffusion. Okay, I think that's enough of my yapping for today.
       </p>
     </section>
 
     <section id="authors">
       <h2>Authors + thank you</h2>
       <p>
-        Thank you for making it this far! Thank you to White Circle for creating such a great competition, it was really fun! I believe we should have many more competitions like this in the future, where there is no leaderboard and creativity is the biggest lever. Go check out the other participants' blogs, no need to take my word for it :)
+        Thank you for making it this far! Thank you to White Circle for creating such a great competition, it was really fun! I believe we should have many more competitions like this in the future, where there is no leaderboard and creativity is the biggest lever. If you don't believe me about the creativity part, go check out the other participants' blogs :)
       </p>
       {build_citation_html()}
     </section>

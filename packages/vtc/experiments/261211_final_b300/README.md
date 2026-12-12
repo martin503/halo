@@ -125,3 +125,80 @@ Both runs used one `vtc eval` command each, on the same B300 and Daytona setup w
 - Our vLLM build accepts uuid-only pages, and the prompt is token-identical: the server's count matched the recorded count on all 300 calls in every phase.
 - Upload time drops by an order of magnitude.
 - Seed 1 of grouped 62 ran on the old upload path; runs after the fix differ in speed only, not in what the model sees.
+
+## Seed 2 of grouped 62, with page ids (2026-12-12)
+
+- **Run:** `vtc eval ... --seed 2` from commit `11266e9d` on a clean tree, so the records have `git_dirty: false`.
+  - Command 09:29 → 10:18 (48.5 min), of which 8.2 min was server warm-up (including a 2 min JIT kernel compile).
+  - Log: `out/eval_grouped62_s2.log`.
+  - No request needed a resend after a cache miss.
+- **Result:** 37/50 (74%): easy 34/40, medium 3/10.
+  - 3,397 calls, 1,535,293 completion tokens.
+  - Mean peak prompt 24,322 (as text: 63,252).
+  - On the 40 easy instances: 1,917 calls, 779,802 completion tokens, mean peak prompt 18,484.
+- **Speed (fix confirmed in a full run):** per call, median 4.0 s and p90 19.3 s (s1 old path: 16.8 s and 42.7 s; L0 s1: 3.0 s and 14.0 s). Per instance, median 7.0 min and max 38.2 min (s1: 18.3 and 95). No instance came near the 95 min cap. The longest ones ended on the model's own limits:
+  - `django-13344`: ContextOverflow at 181 calls, 38 min.
+  - `matplotlib-20488`: LimitsExceeded at 250 calls, 34 min.
+  - `sympy-19495`: Submitted at 183 calls, 28 min.
+- **Seed 1 vs seed 2:** 5 instances differ, all in seed 1's favour:
+  - `sympy-24661`, `matplotlib-20488` and `django-15916` were resolved in s1 only.
+  - `django-13344` and `sympy-19495` were unresolved in s2 and are ungraded in s1 (being rerun).
+- **Seed 1's two capped tasks:** I moved them aside to `runs/final50-mini-images-w8-vllm-grouped62-s1.upload-v1/`, together with copies of `run.json` and the old `eval_summary.json`.
+  - They were then resumed with `vtc run runs/eval_configs/final50-mini-images-w8-vllm-grouped62.yaml --seed 1 --max-tasks 50` on seed 2's server, from 09:38.
+  - Neither finished before seed 2's command ended and stopped the server (10:18). I stopped the resume and deleted its 2 sandboxes, so no record was written.
+  - They're still to run. Log: `out/rerun_grouped62_s1_capped.log`.
+
+## All three seeds of both models (2026-12-12)
+
+- **Runs:**
+  - grouped 62 s3, then base L0 s2 and s3, one `vtc eval` each, one after another (logs `out/eval_grouped62_s3.log`, `out/eval_base_l0_s2.log`, `out/eval_base_l0_s3.log`).
+  - All three used `--allow-dirty`: the only diff was this README, so the records have `git_dirty: true`. They ran at commit `11266e9d`.
+  - No errors, no deadline stops, no page resends.
+- **grouped 62 s1\*:** `django-13344` and `sympy-19495` take the mean of s2 and s3 for every column. Both were unresolved in s2 and s3, so s1's resolved count is 40 either way.
+
+| run | resolved | easy /40 | medium /10 | calls | completion | mean peak prompt | peak as text |
+|---|---|---|---|---|---|---|---|
+| grouped 62 s1\* | 40 | 35 | 5 | 2,951 | 1,346,776 | 22,803 | 56,983 |
+| grouped 62 s2 | 37 | 34 | 3 | 3,397 | 1,535,293 | 24,322 | 63,252 |
+| grouped 62 s3 | 40 | 35 | 5 | 3,583 | 1,776,819 | 26,781 | 70,250 |
+| **grouped 62 mean (sd)** | **39.0 (1.7)** | 34.7 | 4.3 | 3,310 (325) | 1,552,962 (215,566) | **24,635** (2,007) | 63,495 |
+| base L0 s1 | 44 | 37 | 7 | 1,979 | 936,212 | 41,881 | 41,881 |
+| base L0 s2 | 40 | 35 | 5 | 2,067 | 1,044,835 | 44,151 | 44,151 |
+| base L0 s3 | 38 | 34 | 4 | 2,072 | 1,031,618 | 45,199 | 45,199 |
+| **base L0 mean (sd)** | **40.7 (3.1)** | 35.3 | 5.3 | 2,039 (52) | 1,004,222 (59,268) | **43,744** (1,696) | 43,744 |
+
+- **Ratios, grouped 62 / L0:** resolved 0.959, mean peak prompt 0.563, calls 1.623, completion tokens 1.546.
+- **Per instance, over 3 seeds:** both models resolve the same number of times on 43 of 50 instances; L0 more often on 6, grouped 62 on 1.
+- **Seed 1 has fewer calls than seeds 2 and 3 for both models:**
+  - grouped 62: 2,951 vs 3,397 and 3,583 calls.
+  - L0: 1,979 vs 2,067 and 2,072 calls; completion tokens 936k vs 1,045k and 1,032k.
+  - L0 sends no pages, so the page-id fix can't touch it. The seed-1-vs-2/3 pattern is therefore not evidence that the fix changed grouped 62.
+  - The direct check is `replay_logprobs.py` (prompt logprobs, full pages vs ids, with a swapped-id control), which hasn't run yet.
+
+## Does the page-id path change what the model sees? (2026-12-12, about $5 in two tries)
+
+**Question:** grouped 62's s2 and s3 (page ids) used more calls than s1 (full pages). Is the input different?
+
+**Answer: no.** On 10 recorded calls, full pages vs ids is indistinguishable from full pages sent twice, while a swapped-page control is clearly detected.
+
+**First try** (`replay_logprobs.py`, `out/replay_logprobs.log`, about $2): it compared top tokens at every prompt position. Two identical requests already differed by up to about 18 nats, about 80% of positions are image tokens, and the swapped-page control looked like the noise. It couldn't discriminate. It also stopped after 7 of 20 calls on a dropped connection.
+
+**Second try** (`replay_logprobs2.py`, `out/replay_logprobs2.log`, raw arrays in `out/replay_logprobs2/`, about $3):
+- Setup: 10 grouped 62 s1 calls (56–77 pages), one at a time, temperature 0, `prompt_logprobs=0` (the actual prompt token's logprob).
+- Only text positions are compared (the image placeholder excluded): 76,586 positions.
+- Variants: old twice; old vs ids+ (full pages with ids); old vs ids (ids only, pages cached); old vs swap (ids only, first and last page exchanged).
+
+| | mean \|diff\| | p99 \|diff\| | share of positions with \|diff\| > 10 nats |
+|---|---|---|---|
+| old / old (noise floor) | 0.5453 | 6.79 | 0.34% |
+| old / ids+ | 0.5453 | 6.90 | 0.33% |
+| old / ids | 0.5468 | 6.88 | 0.35% |
+| old / swap (control) | 0.8471 | 15.39 | 2.08% |
+
+**Per-call consistency:** on every one of the 10 calls, ids sits inside the noise floor, and the swap's p99 (13.8–17.8) is above every noise-floor p99 (5.0–7.8).
+
+**Caveats:**
+- The visual probe ("quote the first line of the last image") gave empty content in every variant, because the 64-token budget went to reasoning. It's uninformative.
+- vLLM on this model is far from deterministic: identical requests differ by about 0.5 nats on average on text positions.
+
+**Conclusion:** the page-id fix doesn't change the model's input. The higher call counts of s2/s3 are sampling variance; base L0 shows the same seed-1-low pattern without any pages.

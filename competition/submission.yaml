@@ -31,10 +31,10 @@ track: "ft-inkling"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Inkling-2-Mini post-trained with Halo to read its old agent turns as images: 1.78x smaller peak context on SWE-bench Verified"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "A coding agent re-sends its whole history every turn. We keep the latest turns as text and render older turns as page images (W = 8: every 7 old turns become stitched pages of their text, with indentation drawn as [N:K] line markers), which Inkling-2-Mini reads with its vision tower. We post-trained Inkling-2-Mini with Halo (LoRA r 16 on attention, attention gate and the routed experts; 62 steps, 1x H200) on 991 rows from 192 of its own resolved SWE-rebench V2.1 trajectories, generated on text and replayed with old turns as the matching page images, with whole trajectories grouped per optimizer step. On 50 fresh SWE-bench Verified tasks (no repository shared with the training data), served by vLLM on one B300 over 3 seeds, the adapter peaks at 24,482.45 prompt tokens per task on average against 43,743.65 for base Mini in plain text mode, and resolves 39.0 tasks against 40.67. It makes 1.62x the model calls and 1.54x the completion tokens. Code: packages/vtc (eval: src/vtc/agent/final_eval.py; training: recipes/grouped62)."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "bbf5821241d16218737b36fe9dba915892a99ee0"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "cd packages/vtc && uv run vtc eval configs/runs/final50-mini-images-w8-vllm-grouped62.yaml --server configs/servers/b300-grouped62-hub.yaml --seed 1 --max-tasks 50"       # ONE command that reproduces your result
+  config: "packages/vtc/configs/runs/final50-mini-images-w8-vllm-grouped62.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "B300"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 55     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,36 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "mean peak prompt tokens per task on SWE-bench Verified final50 (lower is better)"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "tokens"
+  baseline: 43743.65    # headline number WITHOUT your change (base commit, or the base model)
+  value: 24482.45       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 20261210
+  conditions: "50 SWE-bench Verified instances (40 easy, 10 medium; packages/vtc/configs/tasks/swebench-verified-final50.yaml), mean over eval seeds 1-3 of the per-task peak prompt. Baseline: base Inkling-2-Mini in plain text mode. Ours: the adapter with old turns as page images (W = 8, render config stitch-dejavu-12px-ls125-w60-c40-v0). mini-swe-agent with a bash tool, temperature 1.0, reasoning effort high, 95k-token context cap, 250-call limit, 95 min per task; vLLM 0.34 on 1x B300 (Modal), 30 Daytona sandboxes. Seed 1 of the adapter ran before the page-id upload fix: its 2 tasks stopped by the 95 min cap count as unresolved, with the peak they reached. result.seed is the training seed."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+    - {label: "mean peak prompt tokens, seed 1", baseline: 41880.78, value: 22345.02}
+    - {label: "mean peak prompt tokens, seed 2", baseline: 44150.88, value: 24321.5}
+    - {label: "mean peak prompt tokens, seed 3", baseline: 45199.28, value: 26780.82}
+    - {label: "tasks resolved of 50, mean of 3 seeds", baseline: 40.67, value: 39.0}
+    - {label: "tasks resolved of 50, seed 1", baseline: 44, value: 40}
+    - {label: "tasks resolved of 50, seed 2", baseline: 40, value: 37}
+    - {label: "tasks resolved of 50, seed 3", baseline: 38, value: 40}
+    - {label: "easy tasks resolved of 40, mean of 3 seeds", baseline: 35.33, value: 34.67}
+    - {label: "medium tasks resolved of 10, mean of 3 seeds", baseline: 5.33, value: 4.33}
+    - {label: "model calls over 50 tasks, seed 1", baseline: 1979, value: 2898}
+    - {label: "model calls over 50 tasks, seed 2", baseline: 2067, value: 3397}
+    - {label: "model calls over 50 tasks, seed 3", baseline: 2072, value: 3583}
+    - {label: "completion tokens over 50 tasks, seed 1", baseline: 936212, value: 1302391}
+    - {label: "completion tokens over 50 tasks, seed 2", baseline: 1044835, value: 1535293}
+    - {label: "completion tokens over 50 tasks, seed 3", baseline: 1031618, value: 1776819}
+    - {label: "eval command wall minutes, seed 1 (ours before the page-id fix)", baseline: 18.1, value: 102.2}
+    - {label: "eval command wall minutes, seed 2", baseline: 20.1, value: 48.5}
+    - {label: "eval command wall minutes, seed 3", baseline: 19.3, value: 55.0}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,15 +120,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/m6rtine/vtc"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "packages/vtc/recipes/grouped62/configs/main_grouped.yaml"            # path of the Halo config you trained with
+  command: "cd packages/vtc && uv run modal run --detach recipes/grouped62/modal_app.py --only main_grouped --max-runs 1"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/m6rtine/vtc"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "packages/vtc/recipes/grouped62/build_rows.py"      # path of the code that generated it
+  generated_with: ["Tinker: thinkingmachines/Inkling-2-Mini"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "cd packages/vtc && uv run vtc eval configs/runs/final50-mini-images-w8-vllm-grouped62.yaml --server configs/servers/b300-grouped62-hub.yaml --seed 1 --max-tasks 50"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "packages/vtc/configs/tasks/swebench-verified-final50.yaml"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -156,9 +174,11 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents:          # coding agents used: - {name: "Claude Code", model: "..."}
+  - {name: "Claude Code", model: "claude-opus-5-5"}
+  - {name: "Gemini", model: "Gemini Neon"}
+notes: "eval_command scores our adapter; the base model runs the same command with its own configs: cd packages/vtc && uv run vtc eval configs/runs/final50-mini-l0-vllm-base.yaml --server configs/servers/b300-base-hub.yaml --seed <1|2|3> --max-tasks 50. Seeds 1-3 each. The command serves the model on one Modal B300 (weights from the Hugging Face Hub into a Modal volume created on first use), runs the 50 tasks on 30 Daytona sandboxes, grades them with the SWE-bench harness on Daytona, and writes runs/<run>/eval_summary.json. It needs a Modal account with B300 access, a Modal secret vllm-eval holding VLLM_API_KEY, the same VLLM_API_KEY and a DAYTONA_API_KEY in the shell. Data generation: the vtc run configs in recipes/grouped62/README.md (step 1), then build_rows.py, split.py and group_rows.py."           # free form: anything else the judges should know
+limitations: "Not more accurate: 39.0 vs 40.67 tasks resolved of 50 (base seeds range 38-44). Costs 1.62x the model calls and 1.54x the completion tokens of base text mode. Image requests are slower to serve: with the page-id fix our eval command takes 48-55 min against 18-20 for the base model. Eval on 50 Python tasks from one benchmark, chosen among instances base Mini finishes in the teacher setting; no general-ability regression check; one harness (mini-swe-agent) and one page renderer."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

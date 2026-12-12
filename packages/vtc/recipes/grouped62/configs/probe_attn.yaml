@@ -1,0 +1,41 @@
+# Written by make_configs.py (probe_attn); see its docstring.
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+model_revision: fcd43a4241eb71e9f56f5f4d4bb125438cc613d9
+pad_token: <|endoftext|>
+moe_balancing: none
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+liger_kernel_config:
+  fused_linear_cross_entropy: true
+conversation_field: messages
+tools_field: tools
+reasoning_effort_field: effort
+assistant_message_template: <|message_model|>
+dataset_num_proc: 1
+packing: false
+max_length: 52000
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+seed: 20261210
+logging_steps: 1
+report_to: wandb
+enable_efficiency_metrics: true
+lora_target_modules: .*language_model\.layers\.\d+\.self_attn\.((q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear|o_proj\.gate_proj)
+dataset: /tmp/vtc_data/probe
+gradient_accumulation_steps: 1
+learning_rate: 0.001
+lr_scheduler_type: constant
+max_steps: 4
+output_dir: /mnt/vtc/runs/261210_sft_mini200/probe_attn
+save_strategy: steps
+save_steps: 4
+save_only_model: false
+eval_strategy: steps
+eval_steps: 4
+eval_on_start: true
+prediction_loss_only: true
+run_name: 261210_sft_mini200-probe_attn

@@ -1,0 +1,7 @@
+# b300-base with the base model downloaded from the Hugging Face Hub (source: hub) into the Modal volume vtc-eval-hub, created on first use, so the eval runs in any Modal account. Needs a Modal secret `vllm-eval` holding VLLM_API_KEY, and the same key in the shell running vtc eval.
+id: b300-base-hub
+gpu: B300
+cpu: 16
+memory_gib: 64
+adapter: null
+source: hub

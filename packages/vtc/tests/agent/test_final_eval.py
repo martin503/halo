@@ -1,9 +1,10 @@
 import pytest
+from pydantic import ValidationError
 
 from vtc.agent.final_eval import run_deadline_s, summarize, with_url
 from vtc.agent.grade import GradeRecord
 from vtc.agent.records import TaskRecord
-from vtc.serving.modal_vllm import Adapter, vllm_command
+from vtc.serving.modal_vllm import Adapter, ServerConfig, vllm_command
 
 CONFIG = """id: x
 model_options:
@@ -77,3 +78,37 @@ def test_the_base_server_runs_without_lora_and_the_adapter_server_with_it() -> N
         adapter[len(base):],
     ) == (False, ['--enable-lora', '--max-loras', '1', '--max-lora-rank', '16',
                   '--lora-modules', 'a1=/mnt/vtc/runs/e/engine/a1'])  # fmt: skip
+
+
+def test_a_hub_adapter_is_served_from_its_downloaded_directory() -> None:
+    adapter = Adapter(name='a1', hub_repo='u/vtc', hub_revision='abc123', hub_subfolder='vllm')
+    command = vllm_command(adapter, '/mnt/hub/hf/snapshots/abc123/vllm')
+    assert command[-2:] == ['--lora-modules', 'a1=/mnt/hub/hf/snapshots/abc123/vllm']
+
+
+def _refusal(**adapter: str) -> str:
+    try:
+        Adapter(name='a1', **adapter)
+    except ValidationError as error:
+        return 'refused' if 'a1' in str(error) else str(error)
+    return 'accepted'
+
+
+def test_an_adapter_names_exactly_one_pinned_location() -> None:
+    cases = {
+        'none': _refusal(),
+        'both': _refusal(volume_path='runs/x', hub_repo='u/vtc', hub_revision='abc'),
+        'hub without revision': _refusal(hub_repo='u/vtc'),
+        'volume': _refusal(volume_path='runs/x'),
+        'hub': _refusal(hub_repo='u/vtc', hub_revision='abc'),
+    }
+    assert cases == {'none': 'refused', 'both': 'refused', 'hub without revision': 'refused',
+                     'volume': 'accepted', 'hub': 'accepted'}  # fmt: skip
+
+
+def test_a_hub_server_refuses_an_adapter_on_the_volume() -> None:
+    with pytest.raises(ValidationError, match='source hub needs the adapter as hub_repo'):
+        ServerConfig(
+            id='s', gpu='B300', cpu=16, memory_gib=64, source='hub',
+            adapter=Adapter(name='a1', volume_path='runs/x'),
+        )  # fmt: skip
