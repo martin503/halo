@@ -1,8 +1,9 @@
 import base64
+import hashlib
 import json
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from typing import Any
 
 import httpx
@@ -21,18 +22,27 @@ BACKOFF_SECONDS = (5, 15, 30, 60, 120, 240, 480)
 type Message = dict[str, Any]
 
 
-def to_openai(messages: Sequence[Message], pngs: Sequence[bytes]) -> list[Message]:
+def to_openai(
+    messages: Sequence[Message], pngs: Sequence[bytes], on_server: Set[str] | None = None
+) -> list[Message]:
     """Chat-template messages (image parts as placeholders, `pngs` in order) as OpenAI chat
     messages: images as base64 PNG parts, thinking as `reasoning_content` (dropped if sent as
     `reasoning`), tool messages with `name` (Nebius doesn't resolve it from `tool_call_id`),
-    tool-call arguments as JSON text."""
+    tool-call arguments as JSON text.
+
+    With `on_server` (vLLM), every image also carries its `image_id` as `uuid`, and an image
+    whose id is in `on_server` is sent as the id alone: vLLM takes it from its multimodal cache
+    (the request fails if the cache no longer holds it)."""
     queue = list(pngs)
     names = {
         tc['id']: tc['function']['name'] for m in messages for tc in m.get('tool_calls') or []
     }
     out = []
     for m in messages:
-        o: Message = {'role': m['role'], 'content': _content(m.get('content', ''), queue)}
+        o: Message = {
+            'role': m['role'],
+            'content': _content(m.get('content', ''), queue, on_server),
+        }
         if m['role'] == 'tool':
             o['tool_call_id'] = m['tool_call_id']
             o['name'] = names[m['tool_call_id']]
@@ -55,17 +65,34 @@ def to_openai(messages: Sequence[Message], pngs: Sequence[bytes]) -> list[Messag
     return out
 
 
-def _content(content: object, queue: list[bytes]) -> object:
+def image_id(png: bytes) -> str:
+    """An image's identity in vLLM's multimodal cache: the hash of its bytes, so equal pages share
+    an entry and different pages never do (vLLM trusts the id without checking it)."""
+    return hashlib.sha256(png).hexdigest()
+
+
+def _content(content: object, queue: list[bytes], on_server: Set[str] | None) -> object:
     if not isinstance(content, list):
         return content
     parts = []
     for part in content:
         if part['type'] == 'image':
-            url = 'data:image/png;base64,' + base64.b64encode(queue.pop(0)).decode()
-            parts.append({'type': 'image_url', 'image_url': {'url': url}})
+            parts.append(_image_part(queue.pop(0), on_server))
         else:
             parts.append({'type': 'text', 'text': part['text']})
     return parts
+
+
+def _image_part(png: bytes, on_server: Set[str] | None) -> Message:
+    url = {'url': 'data:image/png;base64,' + base64.b64encode(png).decode()}
+    if on_server is None:
+        return {'type': 'image_url', 'image_url': url}
+    uuid = image_id(png)
+    return {'type': 'image_url', 'image_url': None if uuid in on_server else url, 'uuid': uuid}
+
+
+class RequestRefused(RuntimeError):
+    """The server answered with a status that retrying won't change (e.g. 400)."""
 
 
 class NebiusClient:
@@ -105,7 +132,7 @@ class NebiusClient:
                 if response.status_code == 200:
                     return response.json()
                 if response.status_code not in RETRY_STATUS:
-                    raise RuntimeError(
+                    raise RequestRefused(
                         f'{self._label} HTTP {response.status_code}: {response.text[:2000]}'
                     )
                 problem = f'HTTP {response.status_code}: {response.text[:300]}'

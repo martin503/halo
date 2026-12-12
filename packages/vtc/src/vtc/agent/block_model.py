@@ -23,7 +23,7 @@ from vtc.agent.model import (
     to_template,
 )
 from vtc.context import whole_turn
-from vtc.providers.nebius import NebiusClient, to_openai
+from vtc.providers.nebius import NebiusClient, RequestRefused, image_id, to_openai
 from vtc.render.config import load_render_config
 from vtc.render.layouts.stitch import grid
 from vtc.render.tokens import count_prompt_tokens, image_cost
@@ -92,15 +92,14 @@ class NebiusBlockModel(BlockModel):
         seed = config.seed * SEEDS_PER_RUN_SEED + self._calls
         self._calls += 1
         started = time.monotonic()
-        response = self._client.chat({
+        response = self.send({
             'model': config.model_name,
-            'messages': to_openai(tmsgs, pngs),
             'tools': [BASH_TOOL],
             'max_tokens': config.max_tokens,
             'temperature': config.temperature,
             'seed': seed,
             'chat_template_kwargs': {'reasoning_effort': config.effort},
-        })  # fmt: skip
+        }, tmsgs, pngs)  # fmt: skip
         usage = self._usage(response, prompt_tokens, tmsgs)
         usage |= {
             'text_prompt_tokens': text_prompt_tokens,
@@ -116,6 +115,12 @@ class NebiusBlockModel(BlockModel):
         ):
             raise _overflow(prompt_tokens, 'reply cut at the end of the context', usage)
         return self._reply(response['choices'][0]['message'], usage)
+
+    def send(
+        self, body: dict[str, Any], tmsgs: list[MiniMessage], pngs: list[bytes]
+    ) -> dict[str, Any]:
+        """The response to `body` with the prompt `tmsgs` (and its pages `pngs`) as messages."""
+        return self._client.chat(body | {'messages': to_openai(tmsgs, pngs)})
 
     def _reply(self, message: dict[str, Any], usage: dict[str, Any]) -> MiniMessage:
         tool_calls = [
@@ -162,6 +167,10 @@ class VllmBlockModel(NebiusBlockModel):
     Halo-trained adapter served under its own name. vLLM renders the chat with the model's own
     template, so its prompt count should equal ours; both are recorded."""
 
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._on_server: set[str] = set()
+
     def _build_client(self, options: dict[str, Any]) -> NebiusClient:
         # A Modal web endpoint answers a request still running after 150 s with a 303 to a URL
         # that returns its result; the client follows it (as a GET, as 303 asks).
@@ -177,6 +186,26 @@ class VllmBlockModel(NebiusBlockModel):
     ) -> dict:
         return vllm_usage(response, prompt_tokens)
 
+    def send(
+        self, body: dict[str, Any], tmsgs: list[MiniMessage], pngs: list[bytes]
+    ) -> dict[str, Any]:
+        """Pages the server already took from this agent go as their id alone: a call re-sends
+        every past page, and 30 agents uploading them all (median 5.9 MB a call) saturated the
+        client's uplink (261211_final_b300). If the server refuses a request that skipped
+        pages (its cache evicted one), the same request goes once more with every page."""
+        ids = {image_id(png) for png in pngs}
+        try:
+            response = self._client.chat(
+                body | {'messages': to_openai(tmsgs, pngs, self._on_server)}
+            )
+        except RequestRefused as refused:
+            if not ids & self._on_server:
+                raise
+            logger.warning(f'{refused}; sending the request again with every page')
+            response = self._client.chat(body | {'messages': to_openai(tmsgs, pngs, set())})
+        self._on_server |= ids
+        return response
+
 
 class VllmTextModel(VllmBlockModel):
     """Text mode (L0) on a self-hosted vLLM server: the history sent as it is (no pages, no
@@ -187,6 +216,7 @@ class VllmTextModel(VllmBlockModel):
         # Skips BlockModel's block schedule (window, render config), which text mode has none of.
         InklingTinkerModel.__init__(self, **kwargs)
         self._client = self._build_client(kwargs)
+        self._on_server: set[str] = set()
 
     def prepare(self, text_messages: list[MiniMessage]) -> Prepared:
         return InklingTinkerModel.prepare(self, text_messages)

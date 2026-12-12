@@ -52,3 +52,76 @@ uv run vtc eval configs/runs/final50-mini-images-w8-vllm-<model>.yaml --server c
 `--dry-run` validates both configs and the URL placeholder, then prints the plan. `--budget-minutes` and `--grade-reserve-minutes` default to 120 and 10.
 
 **Cost per run (estimate, B300 $12.79/h with host):** about 1.2–1.8 h of server, $15–23, plus Daytona up to $13.84 (in practice a few dollars). That's 6 runs (2 models × 3 seeds), done one after another because Daytona's 30 slots are shared.
+
+## Status (2026-12-12 ~03:30 CET)
+
+- **Baseline is L0 (user decision):** base Mini in plain text mode on the same B300 server (no LoRA), `configs/runs/final50-mini-l0-vllm-base.yaml`, model class `vtc.agent.block_model.VllmTextModel`. It's the same client as `VllmBlockModel` but sends the history as it is: no pages, and no image note in the system prompt. Same 95k cap, limits and sandboxes as grouped 62. Command: `uv run vtc eval configs/runs/final50-mini-l0-vllm-base.yaml --server configs/servers/b300-base.yaml --seed <n> --max-tasks 50`.
+- **First attempt at grouped 62 seed 1 (commit `0b5710e4`) aborted:**
+  - Daytona refused 21 of the first 30 sandbox creates with "Total disk limit exceeded (300 GiB)", most likely from sandboxes still being destroyed after the previous evals.
+  - The server came up in 5.3 min and the tunnel worked.
+  - Stopped about 10 min in (about $3). The folder was moved to `runs/final50-mini-images-w8-vllm-grouped62-s1.aborted-1`.
+- **Fix (commit `c424afc9`):** `daytona_sandbox.create_retrying` retries creates refused for the disk limit or a 502 for about 15.5 min (waits 15–480 s). Tests in `tests/agent/test_daytona_sandbox.py`.
+- **Seed 1 of grouped 62 relaunched** from `c424afc9` (clean tree): log `out/eval_grouped62_s1.log`, records `runs/final50-mini-images-w8-vllm-grouped62-s1/`.
+- **After it finishes:**
+  1. Grade the teacher's 10 medium-tier runs (`vtc grade configs/runs/final200-mini-pagetext-w8-paid150k.yaml --seed 1 --max-tasks 30`, never graded).
+  2. Run `final_compare.py --seed 1`. It compares grouped 62 (B300) with the teacher setting (page text W = 8, Tinker; easy 35/40 resolved) and Mini L0 on Tinker (easy only, 36/40) on the same 50.
+  3. Launch the L0 baseline seed 1, grade and compare again.
+  4. Then seeds 2 and 3 of both (user decision after seeing seed 1).
+
+## Seed 1 results (2026-12-12)
+
+Both runs used one `vtc eval` command each, on the same B300 and Daytona setup with 30 workers. Both were run with `--allow-dirty`: the only diff was this README. The first relaunch of grouped 62 died after the server boot because this README was edited mid-boot and the child `vtc run` refused the dirty tree (log `out/eval_grouped62_s1.dirty-abort.log`, about $1).
+
+| | grouped 62, images W = 8 | base Mini L0 |
+|---|---|---|
+| resolved | **40/50 (80%)**: easy 35/40, medium 5/10 | **44/50 (88%)**: easy 37/40, medium 7/10 |
+| finished | 50 (2 medium hit the 95-min cap) | 50 |
+| model calls | 2,898 | 1,979 |
+| completion tokens | 1,302,391 | 936,212 |
+| prompt tokens (sum) | 52.1M | 55.2M |
+| mean peak prompt | **22,345** (as text: 55,617) | 41,881 |
+| summed instance wall time | 18.8 h | 4.0 h |
+| command wall time | 102 min (03:03 → 04:45; warm-up 4.9 min) | 18 min (04:48 → 05:06; warm-up 5.4 min) |
+
+- **Per-instance results:** 4 instances differ, and all 4 went to L0: easy `django-11239` and `django-16642`, medium `django-11964` and `sympy-15976`. Grouped 62 solved nothing that L0 missed. A sign test on 4 vs 0 gives p = 0.125, so seed 1 alone doesn't settle it.
+- **Peak prompt:** grouped 62 keeps it 47% below L0 (easy 19.2k vs 36.7k; medium 34.9k vs 62.8k). It pays for that with 46% more calls and 39% more completion tokens, so the total prompt tokens come out about the same.
+- **Wall time:** on the same B300, image mode was about 4.7× slower per instance (median 19 min vs 4 min). That's image encoding on every call plus LoRA serving, against cheap, prefix-cached text prefill. Grouped 62 used 102 of its 120 minutes.
+- **The Tinker runs on the same 50** (`final_compare.py --seed 1`): the teacher setting (page text W = 8) resolved 41/50 (35/40 easy, 6/10 medium; its medium runs were graded today). Mini L0 on Tinker resolved 36/40 easy.
+
+## Why grouped 62 ran about 5× slower than L0, and the fix (2026-12-12)
+
+**Question:** on the same B300, grouped 62's median instance took 19 min against L0's 4. Is the cost rendering, prefill, or something else?
+
+**From the seed 1 records and server log (free):**
+- Per call, grouped 62's median was 18.3 s against L0's 3.0 s, for the same ~177 completion tokens.
+- Not the GPU: vLLM averaged 3.7 running requests (L0: 18.5), never queued, and used 1% of its KV cache.
+- Not rendering: the per-call timer covers only the HTTP call. A local rebuild takes 0–0.6 s to render and 0.1–0.2 s to count tokens, and instance wall time exceeds summed call time by only about 4%.
+- Not prefill: vLLM's prefix cache hit about 95% of the prompt and its image cache 97% of the pages.
+- Overhead tracks image tokens: about 1 s for text-only calls even with all 30 agents running, about 5 s under 4k image tokens, 13 s at 4–8k, 28–35 s at 8–16k.
+- Each call re-sends every past page as base64 PNG. For `django-13810`, requests grew from 2.2 to 9.4 MB (median 5.9 MB, 272 MB for the instance), roughly 15 GB for the run; an L0 request is about 0.1 MB.
+- The pages are RGB with more than 256 colours; PNG `optimize` at level 9 saves about 1%, so there's no lossless shrink.
+
+**Replay 1** (`replay_diag.py`, log `out/replay_diag.log`, about $2):
+- Setup: 5 recorded requests (text, then 2.2, 5.2, 7.0 and 9.2 MB), `max_tokens=1`, sent from this Mac and from a Modal CPU container (us-east).
+- Single requests differ little between the two sides. With pages cached, 9.2 MB took 2.7–3.1 s from the Mac and 0.9–1.2 s from Modal; some single requests stalled 3–9 s on both sides.
+- **Ten concurrent 7 MB requests took 19–20 s from the Mac and 0.6 s from Modal.** The Mac's uplink (about 70 MB in 19 s) is the bottleneck under load.
+- One part isn't explained: in the last 44 min of seed 1, with 2 agents left, the engine averaged 0.64 running requests while calls took 15–45 s.
+
+**Fix** (`src/`, uncommitted at the time of writing):
+- `VllmBlockModel.send` sends each page in full once per agent; later calls send it as a vLLM multimodal `uuid` (the SHA-256 of the PNG bytes) with `image_url: null`.
+- `nebius.to_openai(..., on_server)` and `nebius.image_id` build those parts.
+- A request the server refuses (`RequestRefused`, e.g. a cache eviction) goes once more with every page.
+- Tests: `tests/agent/test_block_model.py`.
+
+**Replay 2** (`replay_ids.py`, log `out/replay_ids.log`, about $3): calls 10–39 of 10 grouped 62 s1 instances, as 10 concurrent agents from this Mac, `max_tokens=1`.
+
+| | total | median call | p90 | max | server prompt == recorded | resends |
+|---|---|---|---|---|---|---|
+| page ids, cold server | 53.2 s | 0.54 s | 3.52 s | 19.84 s | 300/300 | 0 |
+| full pages (old), warm server | 304.7 s | 5.94 s | 12.77 s | 33.06 s | 300/300 | 0 |
+| page ids, warm server | 26.0 s | 0.41 s | 1.28 s | 7.58 s | 300/300 | 0 |
+
+**Conclusion:**
+- Our vLLM build accepts uuid-only pages, and the prompt is token-identical: the server's count matched the recorded count on all 300 calls in every phase.
+- Upload time drops by an order of magnitude.
+- Seed 1 of grouped 62 ran on the old upload path; runs after the fix differ in speed only, not in what the model sees.
