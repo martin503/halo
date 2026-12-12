@@ -1,0 +1,17 @@
+id: swebench-verified-30m-warmA12
+dataset: princeton-nlp/SWE-bench_Verified
+split: test
+selection: "The 12 instances of swebench-verified-30m20 that warmdown arm A finished first in 30m20-mini-images-w8-vllm-warmA-daytona-s1 (stopped there, user decision 2026-12-12), all also finished by grouped 62; for a second draw of grouped 62 under the same server and Daytona conditions."
+instance_ids:
+- django__django-11119
+- django__django-11603
+- django__django-11848
+- django__django-13363
+- django__django-13786
+- django__django-14315
+- django__django-15851
+- django__django-16429
+- django__django-16801
+- pytest-dev__pytest-7982
+- scikit-learn__scikit-learn-14141
+- scikit-learn__scikit-learn-15100

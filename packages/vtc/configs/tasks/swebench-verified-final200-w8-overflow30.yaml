@@ -1,0 +1,35 @@
+id: swebench-verified-final200-w8-overflow30
+dataset: princeton-nlp/SWE-bench_Verified
+split: test
+selection: The first 30, in the order of swebench-verified-final200, of the 98 instances that ended in ContextOverflow (65,536 tokens) in run final200-mini-pagetext-w8-free-s1; rerun on paid Mini at the 150,000-token tier cap to tell medium from hard (experiments/261211_final_eval)
+instance_ids:
+- django__django-12965
+- django__django-11964
+- django__django-15278
+- sympy__sympy-19040
+- matplotlib__matplotlib-20488
+- matplotlib__matplotlib-22719
+- sphinx-doc__sphinx-9229
+- sphinx-doc__sphinx-10466
+- sympy__sympy-24661
+- django__django-13964
+- sympy__sympy-19495
+- django__django-12754
+- pydata__xarray-6938
+- django__django-16315
+- django__django-16263
+- django__django-11087
+- django__django-13344
+- sympy__sympy-15976
+- sympy__sympy-21612
+- sphinx-doc__sphinx-8721
+- sphinx-doc__sphinx-7748
+- django__django-13112
+- django__django-15280
+- matplotlib__matplotlib-25311
+- django__django-13821
+- matplotlib__matplotlib-20676
+- sphinx-doc__sphinx-8548
+- django__django-11433
+- django__django-15375
+- pydata__xarray-4687

@@ -1,6 +1,6 @@
 # 261211_final_eval: the final eval's 100 tasks (handoff)
 
-**Status: done.** Final 100 in `configs/tasks/swebench-verified-final100.yaml`. Baselines on them: W8 page text 85/100, L0 text 88/100 (see Results). Open for the user: keep or replace `psf__requests-2317`. The selection rule changed from the handoff below: see Progress → Selection rule. There is no paid rerun of the W8 run. An L0 text-mode baseline on the final 100 (free, overflows on paid at 250k) follows the selection. Written 2026-12-11 by the training session for an agent that builds the final eval in parallel. Read `packages/vtc/CLAUDE.md` and `PLAN.md` first. Their rules on money, secrets and results apply.
+**Status: done.** Final 100 in `configs/tasks/swebench-verified-final100.yaml`. Baselines on them: W8 page text 85/100, L0 text 88/100 (see Results). Open for the user: keep or replace `psf__requests-2317`. The selection rule changed from the handoff below: see Progress → Selection rule. The W8 run's overflows play no part in the selection. 30 of them were tiered on paid at 150k: 19 medium, 11 hard (see the last Results section). An L0 text-mode baseline on the final 100 (free, overflows on paid at 250k) follows the selection. Written 2026-12-11 by the training session for an agent that builds the final eval in parallel. Read `packages/vtc/CLAUDE.md` and `PLAN.md` first. Their rules on money, secrets and results apply.
 
 ## Progress (final-eval session, 2026-12-11)
 
@@ -131,6 +131,17 @@ Base Mini in plain text mode (L0, `InklingTinkerModel`) **on the final 100 only*
 - Unresolved by both: django-11400, -14140, -14155, -14376, -16642, psf/requests-2317 (unresolvable in our grading environment, see above), pylint-4661, sklearn-12682, sympy-18199, -18763.
 - Spend for this work, list prices: Tinker $0.65; Daytona $2.40 + $1.86 + $0.16 for the agent runs and $0.14 + $0.13 + $0.01 for grading. No Modal.
 
+### Tiering 30 of the W8 overflows (user request, 2026-12-11)
+
+The question: are the overflows medium (Submitted on paid under 150k) or hard (overflow again), as tiered in the training data? `select_final.py overflow30` wrote `configs/tasks/swebench-verified-final200-w8-overflow30.yaml`: the first 30 of the 98 overflows in the sample's seeded order (all within the first 58 sampled). None are in the final 100.
+- Config `configs/runs/final200-mini-pagetext-w8-paid150k.yaml`: exactly `val100-mini-pagetext-w8-paid150k`'s settings (paid Mini, 150k cap, 2 h wall limit), apart from id, tasks and 24 workers.
+- `uv run vtc run configs/runs/final200-mini-pagetext-w8-paid150k.yaml --seed 1 --max-tasks 30 --allow-dirty`. Dry-run Daytona cap $10.38. Estimate about $2.70 Tinker (val100 $0.091 and batch150 $0.086 per 150k rerun).
+- **Result (run `final200-mini-pagetext-w8-paid150k-s1`): 19 medium (Submitted), 11 hard (ContextOverflow at 150k).** No errors or other exits. Hard share 11/30 = 0.37 (Wilson 95% 0.22–0.55), against 13/44 on val100 and 11/66 on batch150.
+  - Medium: django-15278, -13821, -15375, -12965, -12754, -13344, -11964, -16315, -13964; sympy-15976, -21612, -24661, -19495; xarray-6938; matplotlib-22719, -20488; sphinx-8721, -7748, -10466. Peaks 45,178–135,903.
+  - Hard: django-13112, -16263, -15280, -11087, -11433; sphinx-9229, -8548; matplotlib-20676, -25311; sympy-19040; xarray-4687.
+  - **Resampling moves tasks across the 65,536 line.** 4 of the 19 medium peaked under 65,536 on this second sample (django-15278 53,096; matplotlib-22719 47,538; xarray-6938 56,326; sphinx-8721 45,178). They'd have been easy on another draw, so the selection's easy/overflow split is partly sampling luck, though still resolved-blind.
+  - Tokens: prompt 123,045,881 (cached 117,037,568), completion 1,446,177. **Tinker $3.38** ($0.113 per task, above val100 and batch150), **Daytona $1.16** (list prices). Not graded.
+
 ## Goal
 
 Build `configs/tasks/swebench-verified-final100.yaml`: **100 fresh SWE-bench Verified instances on which Inkling-2-Mini, in the training data's own setting, finishes within 1 h 30 min.** The trained adapter will be evaluated on these on our B200 vLLM server, and the competition requires each eval run to finish within 2 hours. The 30-minute margin covers model loading and our image mode's longer trajectories: on rest20 the adapter made about 1.3× the calls of text mode.
@@ -185,3 +196,17 @@ State the scope, hardware and estimate to the user before launching.
 ## Hand back
 
 The task file, the counts, the teacher-setting resolved rate on the 100, and any infrastructure errors. The training session then writes `configs/runs/final100-mini-images-w8-vllm-<checkpoint>.yaml` on Modal sandboxes.
+
+### The final 50 (user decisions 2026-12-11: 3 seeds of the trained model, so 40 easy + 10 medium)
+
+- **Medium tier:** `final200-mini-pagetext-w8-paid150k-s1`, run by the user from another session (this session can't read the Tinker credentials). It reran the first 30 free-run overflows (`configs/tasks/swebench-verified-final200-w8-overflow30.yaml`, in final200's seeded order) on paid Tinker at 150k, the training data's medium-tier definition.
+  - Result: **19 Submitted (medium), 11 ContextOverflow (hard)**, 0 infrastructure errors. Not graded yet.
+- **Draw:** `select_final50.py` with `random.Random(20261211)`: 40 easy from `swebench-verified-final100`, then 10 medium from the 19. Resolved status played no part.
+  - Medium drawn: django-16315, sympy-15976, django-13344, sphinx-8721, matplotlib-20488, sympy-24661, sphinx-10466, xarray-6938, django-11964, sympy-19495.
+  - Repos of the 50: django 24, sympy 11, sklearn 5, xarray 4, sphinx 2, matplotlib 2, pylint 1, pytest 1.
+- **Task file:** `configs/tasks/swebench-verified-final50.yaml`, longest predicted first, by the B200 cost model on each teacher record (the free record for easy, the paid one for medium). Predicted total 31,818 s at the calibration's per-call speed (an estimate; the run will be slower under load). Details in `out/final50.json`.
+- **Runs:**
+  - Trained: `configs/runs/final50-mini-images-w8-vllm-grouped62.yaml`, 3 seeds, B300 (`experiments/261211_final_b300`).
+  - Baseline: L0 text, `final50-mini-l0-free.yaml` for 3 seeds, with each seed's overflows rerun by `final50-mini-l0-paid250k-ov<seed>.yaml` (overflow lists from `select_final50.py l0-overflow <seed>`).
+  - Both dry-run fine.
+- `psf__requests-2317` (unresolvable in our grading environment) is not among the 50.

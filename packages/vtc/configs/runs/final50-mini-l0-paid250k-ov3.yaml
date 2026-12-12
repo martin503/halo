@@ -1,0 +1,28 @@
+# Final eval baseline, seed 3's overflow rerun (run with --seed 3): the ContextOverflow instances of final50-mini-l0-free-s3 (task file written by experiments/261211_final_eval/select_final50.py l0-overflow 3 once that run is done), rerun on paid Tinker at 250k, otherwise as final50-mini-l0-free.
+id: final50-mini-l0-paid250k-ov3
+level: L0
+render_config: null
+tasks: configs/tasks/swebench-verified-final50-l0-overflow-s3.yaml
+model: thinkingmachines/Inkling-2-Mini:peft:262144
+provider: tinker
+context_tokens: 250000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 5400
+workers: 20
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 5700
+  block_network: true
+  task_env: true
+prices:
+  input: 0.15
+  cached_input: 0.015
+  output: 0.50
+  source: "Tinker models and pricing page, thinkingmachines/Inkling-2-Mini:peft:262144 (per 1M tokens), checked 2026-12-09"

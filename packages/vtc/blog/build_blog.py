@@ -41,9 +41,9 @@ DATA: dict[str, Any] = {
     'headline_max_compression': None,  # e.g. '3.2×'
     'headline_avg_compression': None,  # e.g. '2.4×'
     'glyph_compression': '3–4× compression',  # arXiv:2510.17800 abstract
-    'vision_tokens_vs_qwen35': '1.56× fewer vision tokens',  # 40x40 vs 32x32 (transformers 5.26.0)
-    'code_render_compression': None,  # e.g. '2.5×'
-    'small_samples_count': '21',  # small22 minus 17-row tortoise-orm-277 (order.json)
+    'datagen_est_compression': '2.02×',  # prompt-only peak ratio: L0 (24,635) / teacher-if-rendered (12,192) on 12 easy15 tasks
+    'final_dataset_stats': '404 trajectories, 2,127 rows, 41.6M tokens',  # will update after true final run
+    'small_samples_count': '21',  # will update after true final run
     'skills_image_trend_note': 'Skill.png',  # arXiv:2611.26296 (Nov 2026) — see References
     # --- Author / links ---
     'author_name': 'Marcin Mazur',
@@ -572,7 +572,7 @@ def build_shuffled_vs_grouped_html() -> str:
     </table>
   </div>
   <figcaption>
-    <strong>Figure 4 &amp; Table 2.</strong> Compression is defined as baseline (Mini text L0) average peak context divided by each run's average peak context. <code>text (baseline)</code> is base Inkling-2-Mini in standard text mode; <code>text w8 (teacher)</code> packs older turns in the W=8 layout as plain page text (our data-generation setting); <code>image w8</code> renders those packed turns as images zero-shot with the base model.
+    <strong>Figure 4 &amp; Table 2.</strong> Compression is defined as <code>text (baseline)</code> average peak context divided by each run's average peak context. <code>text (baseline)</code> is base Inkling-2-Mini in standard text mode; <code>text w8 (teacher)</code> packs older turns in the W=8 layout as plain page text (data-generation setting); <code>image w8</code> renders those packed turns as images zero-shot with the base model.
   </figcaption>
 </figure>
 """
@@ -636,10 +636,6 @@ def build_references_html() -> str:
     <em>DeepSeek-OCR: Contexts Optical Compression</em>.
     <a href="https://arxiv.org/abs/2510.18234" target="_blank" rel="noopener">arXiv:2510.18234</a>.
   </li>
-  <li id="ref-agentocr">
-    <em>AgentOCR: Reimagining Agent History via Optical Self-Compression</em> (2026).
-    <a href="https://arxiv.org/abs/2601.04786" target="_blank" rel="noopener">arXiv:2601.04786</a>.
-  </li>
   <li id="ref-caps">
     <em>Reading is not Reasoning: Bridging the Agentic Policy Gap in Vision–Text Compression (CAPS)</em> (2026).
     <a href="https://arxiv.org/abs/2608.08960" target="_blank" rel="noopener">arXiv:2608.08960</a>.
@@ -647,10 +643,6 @@ def build_references_html() -> str:
   <li id="ref-tracelite">
     <em>TraceLite: Efficient Trace Reduction for SWE Agents via Optical Compression and Redundancy Removal</em> (2026).
     <a href="https://arxiv.org/abs/2610.28612" target="_blank" rel="noopener">arXiv:2610.28612</a>.
-  </li>
-  <li id="ref-rendered-swe">
-    <em>Rendered Code on SWE-bench</em> (2026).
-    <a href="https://arxiv.org/abs/2608.09268" target="_blank" rel="noopener">arXiv:2608.09268</a>.
   </li>
   <li id="ref-swe-rebench">
     Nebius / Ibragim Badertdinov et al. (2026).
@@ -719,17 +711,17 @@ def build_appendix_html() -> str:
 <section class="appendix" id="appendix">
   <h2>Appendix</h2>
 
-  <h3 id="appendix-halo">A.1 Improvements to Inkling-2-Mini training in Halo (and why we needed them)</h3>
+  <h3 id="appendix-halo">A.1 Improvements to Inkling-2-Mini training in Halo (and why I needed them)</h3>
   <p>
-    Out of the box on Halo 1.3.0, Inkling-2-Mini LoRA SFT peaked at 19,155-token image rows on a single H200 (26k OOMed), whereas our <code>W = 8</code> SFT rows reach up to 60k tokens and carry repeated turns that must not be trained twice. Five modular changes in Halo (plus one serving fix) raised single-H200 capacity by <strong>&gt;4×</strong> (to <strong>79,991 tokens</strong>, cutting per-token activation cost from 2.92 to 1.08 MiB/token) and sped up 26k steps by 6%:
+    Out of the box on Halo 1.3.0, Inkling-2-Mini LoRA SFT peaked at 19,155-token image rows on a single H200 (26k OOMed), whereas <code>W = 8</code> SFT rows reach up to 60k tokens and carry repeated turns that must not be trained twice. Five modular changes in Halo (plus one serving fix) raised single-H200 capacity by <strong>&gt;4×</strong> (to <strong>79,991 tokens</strong>, cutting per-token activation cost from 2.92 to 1.08 MiB/token) and sped up 26k steps by 6%:
   </p>
   <div class="table-wrap">
     <table class="data-table compact">
       <thead>
         <tr>
           <th>Halo change</th>
-          <th>Why we needed it</th>
-          <th class="num">1× H200 max</th>
+          <th>Why I needed it</th>
+          <th class="num">Max row (H200)</th>
           <th class="num">26k alloc / speed</th>
         </tr>
       </thead>
@@ -738,31 +730,31 @@ def build_appendix_html() -> str:
           <td>Unmodified Halo 1.3.0</td>
           <td>Materialized fp32 logits over 199,998 vocab OOMed at 26k</td>
           <td class="num">19,155 tok</td>
-          <td class="num">OOM (135.9 GiB @ 19k)</td>
+          <td class="num">OOM (132.7 GiB @ 19k)</td>
         </tr>
         <tr>
           <td><strong>1. Fused Linear CE for Inkling 2</strong></td>
-          <td>Enabled Liger fused linear cross-entropy with logit softcapping (30) and vocabulary cut; cut 28.3 GiB at 19k and fixed token accuracy metrics</td>
+          <td>Enabled Liger fused linear cross-entropy with logit softcapping (30) and vocabulary cut; cut 27.6 GiB at 19k and fixed token accuracy metrics</td>
           <td class="num">26,272 tok</td>
-          <td class="num">127,143 MiB · 1,990 t/s</td>
+          <td class="num">124.2 GiB · 1,990 t/s</td>
         </tr>
         <tr>
           <td><strong>2. In-checkpoint looped message read</strong></td>
           <td>Memory snapshots showed 24 looped-pass message reads ran outside each layer's checkpoint (1.69 MiB/tok fp32); moved inside each checkpoint bit-identically</td>
-          <td class="num">~75k tok</td>
-          <td class="num">~85 GiB</td>
+          <td class="num">—</td>
+          <td class="num">83.1 GiB · 1,975 t/s</td>
         </tr>
         <tr>
           <td><strong>3. Fused Triton softcapped SwiGLU</strong></td>
           <td>Added a fused Triton softcapped SiLU combine for Inkling 2 experts; removed eager fp32 expert GLU intermediates (−0.24 MiB/tok, +6% speed)</td>
           <td class="num"><strong>79,991 tok</strong></td>
-          <td class="num"><strong>78,742 MiB · 2,109 t/s</strong></td>
+          <td class="num"><strong>76.9 GiB · 2,109 t/s</strong></td>
         </tr>
         <tr>
           <td><strong>4. Relative-flex query spans + ZeRO-3</strong></td>
           <td>Rows &gt;87,381 tok hit illegal memory access from 32-bit offsets in FlexAttention; query-span splitting enabled <strong>99,242 tok</strong> on 2× H200 ZeRO-3</td>
-          <td class="num">99,242 (2×)</td>
-          <td class="num">59,923 MiB/GPU</td>
+          <td class="num">99,242 tok (2×)</td>
+          <td class="num">58.5 GiB/GPU</td>
         </tr>
         <tr>
           <td><strong>5. Per-message loss masking</strong></td>
@@ -782,7 +774,7 @@ def build_appendix_html() -> str:
 
   <h3 id="appendix-layouts">A.2 Layout try-outs &amp; why Mini could not read 10 px well</h3>
   <p>
-    Before settling on 12 px / line spacing 1.25 stitch pages, we ran readback, AST-graded comprehension, marker, and agent-ladder sweeps across Muse Glimmer 30B, Inkling-2-Mini, and Inkling-2-Small:
+    Before settling on 12 px / line spacing 1.25 stitch pages, I ran readback, AST-graded comprehension, marker, and agent-ladder sweeps across Muse Glimmer 30B, Inkling-2-Mini, and Inkling-2-Small:
   </p>
   <div class="table-wrap">
     <table class="data-table compact">
@@ -865,14 +857,14 @@ def build_appendix_html() -> str:
 
   <h3 id="appendix-caveman">A.4 Experiments with Caveman</h3>
   <p>
-    We tested three orthogonal text-compression ideas inspired by <a href="https://github.com/JuliusBrussee/caveman" target="_blank" rel="noopener">caveman</a> to see if they stacked with visual compression — none were adopted:
+    I tested three orthogonal text-compression ideas inspired by <a href="https://github.com/JuliusBrussee/caveman" target="_blank" rel="noopener">caveman</a> to see if they stacked with visual compression — none were adopted:
   </p>
   <div class="table-wrap">
     <table class="data-table compact">
       <thead>
         <tr>
           <th>Experiment</th>
-          <th>What we tested</th>
+          <th>What I tested</th>
           <th>Measured result</th>
           <th>Why not adopted</th>
         </tr>
@@ -911,7 +903,7 @@ def build_appendix_html() -> str:
       </thead>
       <tbody>
         <tr><td>Model &amp; revision</td><td><code>thinkingmachines/Inkling-2-Mini</code> @ <code>fcd43a4241eb71e9f56f5f4d4bb125438cc613d9</code></td></tr>
-        <tr><td>Hardware &amp; image</td><td>1× NVIDIA H200 (143.8 GiB) on Modal · <code>halo:hopper-1.3.0</code></td></tr>
+        <tr><td>Hardware &amp; image</td><td>1× NVIDIA H200 (140.4 GiB) on Modal · <code>halo:hopper-1.3.0</code></td></tr>
         <tr><td>PEFT / LoRA</td><td><code>r = 16</code>, <code>alpha = 32</code>, <code>dropout = 0.0</code> on text attention (q/k/v/r/o), attention output gate, and native grouped routed experts</td></tr>
         <tr><td>Loss &amp; memory</td><td>Fused linear cross-entropy, reentrant gradient checkpointing, no packing, <code>max_length: 60000</code></td></tr>
         <tr><td>Batching &amp; sampler</td><td>Micro-batch <code>1</code>, gradient accumulation <code>16</code>, sequential sampler over exact 16-row windows of whole trajectories (0 split trajectories)</td></tr>
@@ -1074,13 +1066,13 @@ def build_html(anim_payload: dict[str, Any]) -> str:
     max_comp = fmt_slot(DATA['headline_max_compression'], 'TBD')
     avg_comp = fmt_slot(DATA['headline_avg_compression'], 'TBD')
     glyph_comp = fmt_slot(DATA['glyph_compression'], 'compression numbers')
-    vs_qwen = fmt_slot(DATA['vision_tokens_vs_qwen35'], 'TBD')
-    code_comp = fmt_slot(DATA['code_render_compression'], 'TBD')
+    datagen_est = fmt_slot(DATA['datagen_est_compression'], 'TBD')
+    final_stats = html.escape(str(DATA['final_dataset_stats']))
     small_n = fmt_slot(DATA['small_samples_count'], '21?')
     skills_note = fmt_slot(DATA['skills_image_trend_note'], 'idk who started that trend')
 
     page_title = (
-        'Compute providers hate them, with this simple trick you wont need to compact ever again'
+        "Compute providers hate them: with this simple trick you won't need to compact ever again"
     )
     anim_json = json.dumps(anim_payload, separators=(',', ':'))
 
@@ -2075,40 +2067,40 @@ figcaption strong {
   <article class="article">
     <header class="post-header">
       <h1 class="post-title">
-        Compute providers hate them, with this simple trick you wont need to compact ever again (or at least {title_x}x less)
+        Compute providers hate them: with this simple trick you won't need to compact ever again (or at least {title_x}× less)
       </h1>
     </header>
 
     <section id="motivation">
       <h2>Motivation and numbers</h2>
       <p>
-        Lets start with numbers, cause I am proud of them: compression up to {max_comp} on longer tasks, on average {avg_comp}, which comes with no loss on swe tasks (<a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified" target="_blank" rel="noopener">swe bench verified</a>). The trick I used to achieve these results is widely known, especially in multimodal community for some time. <a href="https://arxiv.org/abs/2510.17800" target="_blank" rel="noopener">Glyph</a> paper came out in 2025 and absolutely smoked tokenizers achieving {glyph_comp}, after that there were couple of followups which refined or adapted the approach of using image tokens instead of text tokens: <a href="https://arxiv.org/abs/2510.18234" target="_blank" rel="noopener">DeepSeek-OCR</a>, <a href="https://arxiv.org/abs/2610.28612" target="_blank" rel="noopener">TraceLite</a>, <a href="https://arxiv.org/abs/2608.08960" target="_blank" rel="noopener">CAPS</a>. This solution adapts TraceLite approach which keeps most recent turns in text tokens, while rendering older ones as images (in heart of <a href="https://x.com/p_nawrot/status/2129972232269033906?s=20" target="_blank" rel="noopener">this tweet</a>) and CAPS approach of self distillation, which will turn out to be a no brainer choice in the next sections.
+        Let's start with the numbers, cause I'm proud of them: compression up to {max_comp} on longer tasks and {avg_comp} on average, with no loss on SWE tasks (<a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified" target="_blank" rel="noopener">SWE-bench Verified</a>). The trick I used to get these results has been well known in the multimodal community for a while. The <a href="https://arxiv.org/abs/2510.17800" target="_blank" rel="noopener">Glyph</a> paper came out in 2025 and absolutely smoked tokenizers, achieving {glyph_comp} (measured as the ratio of tokens at peak context length). After that, a couple of follow-ups refined or adapted the idea of using image tokens instead of text tokens: <a href="https://arxiv.org/abs/2510.18234" target="_blank" rel="noopener">DeepSeek-OCR</a>, <a href="https://arxiv.org/abs/2610.28612" target="_blank" rel="noopener">TraceLite</a>, and <a href="https://arxiv.org/abs/2608.08960" target="_blank" rel="noopener">CAPS</a>. This solution adapts TraceLite's approach, keeping the most recent turns as text tokens while rendering older ones as images (in the spirit of <a href="https://x.com/p_nawrot/status/2129972232269033906?s=20" target="_blank" rel="noopener">this tweet</a>), and CAPS's approach of &ldquo;generate on text, train on rendered images&rdquo;, which will turn out to be a no-brainer in the next sections.
       </p>
     </section>
 
     <section id="why-inkling">
-      <h2>Why Inkling Mini 2 is the best choice here.</h2>
+      <h2>Why Inkling-2-Mini is the best choice here?</h2>
       <p>
-        The reason for choosing <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini" target="_blank" rel="noopener">Inkling Mini 2</a> is not that it is a looped model (even though this model is an absolute beast) or anything connected to its performance on swe benchmarks. This is something that will definitely speak to CV people reading this blog: this model produces up to {vs_qwen} compare do Qwen3.5 and has no contender when it comes to compression of images:
+        The reason for choosing <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini" target="_blank" rel="noopener">Inkling-2-Mini</a> (Mini) is not that it's a looped model (even though it's an absolute beast) or anything related to its SWE benchmark scores. The reason is pretty obvious once we look at the chart:
       </p>
       {build_vision_tokens_svg()}
       <p>
-        The rendering of code uses {code_comp} less tokens compared to text tokenizer.
+        Mini produces around 1.5× fewer vision tokens compared to Qwen3.5 and does pretty strong OCR, which is almost all we need to compress well with images.
       </p>
     </section>
 
     <section id="rendering">
-      <h2>How we render stuff, our layout plus w8</h2>
+      <h2>W8 - simple layout for rendering</h2>
       {build_render_animation_html()}
-      <p>Rendering algorithm here is pretty simple:</p>
+      <p>The rendering algorithm here is pretty simple:</p>
       <ol>
-        <li>at the beginning of each line put marker <code>[N:K]</code>, where <code>N</code> stands for line number and <code>K</code> stands for number of indent spaces</li>
-        <li>collapse each line, so text is a single row</li>
-        <li>render a block</li>
-        <li>stitch blocks together so each turn forms a single image</li>
+        <li>Put a <code>[N:K]</code> marker at the start of each line, where <code>N</code> is the line number and <code>K</code> is the number of indent spaces.</li>
+        <li>Collapse all lines into one stream and wrap every 60 characters.</li>
+        <li>Render the block.</li>
+        <li>Cut it horizontally and pack it into multiple columns.</li>
       </ol>
       <p>
-        I ommited some nuances like escaping chars that font does not support or e.g. bracket coloring, which cause no confusion with python range expression. I tried multiple schemas and layouts, including smaller fonts, less space between lines, different markers, coloring schemas and one above turned out to be the best. If you are curious about these try outs, check out <a href="#appendix-layouts">appendix</a>.
+        I omitted a few nuances, like escaping characters the font doesn't support and coloring the brackets so they aren't confused with Python slices. I tried several layouts (smaller fonts, tighter line spacing, different markers, different color schemes), and the one above turned out to be the best. If you're curious about those experiments, check the <a href="#appendix-layouts">appendix</a>.
       </p>
       {build_render_config_card_html()}
     </section>
@@ -2116,22 +2108,22 @@ figcaption strong {
     <section id="data-gen">
       <h2>Data gen</h2>
       <p>
-        First plan was to run <a href="https://huggingface.co/thinkingmachines/Inkling-2-Small" target="_blank" rel="noopener">Inkling Small 2</a> on rendered images, cause it already had pretty good compression compared to text Mini. However, when I run Mini on text in last step of processing before rendering it already got pretty good compression and first train runs showed that we actually do not need assistant traces that looked at rendered images (CAPS). I thought that self distill is much more interesting approach rather than distillation (definitely I was not low on credits), plus that data has better chance of being on policy (though that is debatable, cause Small teacher is the same family and it had exact same rendered images context). Training data comes from <a href="https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1" target="_blank" rel="noopener">SWE-rebench-V2.1</a> and gets filtered only to python repos that do NOT appear in swe bench verified.
+        The initial plan was to run <a href="https://huggingface.co/thinkingmachines/Inkling-2-Small" target="_blank" rel="noopener">Inkling-2-Small</a> (Small) on rendered images, cause it already got pretty good compression compared to text Mini. However, when I ran Mini on the unrendered text from the W8 pipeline (stopping before step 3), it still solved tasks very well, and rendering those conversations gave decent compression ({datagen_est}). Early training runs with this approach confirmed that you don't actually need assistant traces generated on rendered images (as already shown in the CAPS paper). I thought self-distillation was a much more interesting approach than distilling from a bigger model (and I definitely wasn't low on credits), plus the data has a better chance of staying on-policy (though that's debatable, cause Small is from the same family and saw the exact same rendered image context). The training data comes from <a href="https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1" target="_blank" rel="noopener">SWE-rebench-V2.1</a>, filtered to Python repos that do NOT appear in SWE-bench Verified.
       </p>
     </section>
 
     <section id="training">
       <h2>Training</h2>
       <p>
-        First run was awful, almost no compression, couple of gradient blowups, pretty standard stuff. To understand why that happened, we need to first understand why single task results in multiple sft samples.
+        The first run was awful: worse compression than estimated ({datagen_est} → 1.51×), a couple of gradient blowups, pretty standard stuff. To understand why that happened, we first need to see why a single task produces multiple SFT samples.
       </p>
       {build_w8_animation_html()}
       <p>
-        As you can see our inference breaks context every 8 turns, which means that our number of sft trajectories per solved task is more than one, to be exact in final run we had 404 trajectories, 2,127 rows, 41.6M tokens, which means on average each task resulted in more than 5 sft samples, compared to 1 in standard training. Knowing that we can explain first awful run which shuffled data, without keeping all trajectories from the same task in one batch. Follow up run did that and already we saw huge improvement:
+        As you can see, inference folds context every 8 turns, so each solved task produces more than one SFT row. To be exact, in the final run I had {final_stats}, which averages more than 5 SFT samples per task instead of 1 in standard training. That explains the awful first run, which shuffled rows randomly without keeping all rows from the same task in one batch. A follow-up run fixed that, and I immediately saw a huge improvement:
       </p>
       {build_shuffled_vs_grouped_html()}
       <p>
-        Final training run had 2 stages, first 58 steps with 10 step warmup and last 75 steps with cosine decay. I lied in data gen a little about self distill, sorry about that. {small_n} samples come from Small to include some harder tasks with bigger context window. Final data was also filtered with both Kimi K3.1 Pro and Gemini Neon which got rid of 12 tasks and put weight of 0 for some assistant turns that had issues like fix hunting. Here are results of final run:
+        The final training run had 2 stages: the first 58 steps with a 10-step warmup, and the last 75 steps with cosine decay. I lied a little in Data gen about pure self-distillation, sorry about that: {small_n} samples come from Small to include harder tasks with a bigger context window. The final dataset was also filtered with Kimi K3.1 Pro and Gemini Neon, which removed 12 tasks and set zero loss weight on assistant turns with issues like fix hunting. Here are the results of the final run:
       </p>
       {build_final_results_html()}
     </section>
@@ -2139,21 +2131,21 @@ figcaption strong {
     <section id="final-remarks">
       <h2>Final remarks, another motivation</h2>
       <p>
-        I hope this blog got you excited enough that maybe you will read Glyph paper yourself or dive deeper into multimodal space! The first time I thought about making my competition submission about image based context compression was when I remind myself about people using images for skills (<a href="https://arxiv.org/abs/2611.26296" target="_blank" rel="noopener">{skills_note}</a>). In a hind sight it is pretty obvious that this was my subject, I believe that Glyph-like work is the first step to e2e multimodal models, which are my holy grail (and I dont mean VQ-VAE, or the awful architectures with plenty of adapters, encoder/decoders, which work pretty well now on the input side, but suck on the output side). I believe that e2e multimodal will be achieved through single modality processing like the <a href="https://qwen.ai/blog?id=qwen-svg" target="_blank" rel="noopener">svg</a> and everything is code, or for diffusion <a href="https://arxiv.org/abs/2611.22820" target="_blank" rel="noopener">everything will be an image</a>. Ok I think it is enough yapping from me for today.
+        I hope this post got you excited enough to read the Glyph paper yourself or dive deeper into the multimodal space! The first time I thought about doing image-based context compression for this competition was when I remembered people using images for skills (<a href="https://arxiv.org/abs/2611.26296" target="_blank" rel="noopener">{skills_note}</a>). In hindsight, it's pretty obvious this was my subject. I believe Glyph-like work is the first step toward end-to-end multimodal models, which are my holy grail. To be clear, a separate encoder for each modality connected to an LLM backbone with a separate VQ-VAE decoder for each modality again is not what I meant. I believe end-to-end multimodal will be achieved through single-modality processing: <a href="https://qwen.ai/blog?id=qwen-svg" target="_blank" rel="noopener">&ldquo;everything is code&rdquo;</a> for LLM, or <a href="https://arxiv.org/abs/2611.22820" target="_blank" rel="noopener">&ldquo;everything is an image&rdquo;</a> for diffusion. Okay, I think that's enough yapping from me for today.
       </p>
-    </section>
-
-    <section id="references">
-      <h2>References</h2>
-      {build_references_html()}
     </section>
 
     <section id="authors">
       <h2>Authors + thank you</h2>
       <p>
-        Thank you to WhiteCircle for creating such a great competition, it was really fun! I believe that in the future we should have much more such competitions, where there is no leaderboard and creativity is the biggest lever, go checkout other participants blogs, no need to take my word for that :)
+        Thank you for making it this far! Thank you to White Circle for creating such a great competition, it was really fun! I believe we should have many more competitions like this in the future, where there is no leaderboard and creativity is the biggest lever. Go check out the other participants' blogs, no need to take my word for it :)
       </p>
       {build_citation_html()}
+    </section>
+
+    <section id="references">
+      <h2>References</h2>
+      {build_references_html()}
     </section>
 
     {build_appendix_html()}

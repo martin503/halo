@@ -1,0 +1,33 @@
+# Tiering of 30 overflows of final200-mini-pagetext-w8-free (the first 30 in the sample's seeded order; user request 2026-12-11): paid Mini at the 150k tier cap with exactly val100-mini-pagetext-w8-paid150k's settings (2 h wall limit), so medium (Submitted under 150k) and hard (overflows again) mean the same as in the training data. Not part of the final 100's selection (experiments/261211_final_eval).
+id: final200-mini-pagetext-w8-paid150k
+level: L3
+render_config: stitch-dejavu-12px-ls125-w60-c40-v0
+model_class: vtc.agent.block_model.BlockModel
+model_options:
+  window: 8
+  pack_as: text
+  max_image_to_text: 1.0
+tasks: configs/tasks/swebench-verified-final200-w8-overflow30.yaml
+model: thinkingmachines/Inkling-2-Mini:peft:262144
+provider: tinker
+context_tokens: 150000
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 7200
+workers: 24
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 7500
+  block_network: true
+  task_env: true
+prices:
+  input: 0.15
+  cached_input: 0.015
+  output: 0.50
+  source: "Tinker models and pricing page, thinkingmachines/Inkling-2-Mini:peft:262144 (per 1M tokens), checked 2026-12-09"

@@ -1,0 +1,27 @@
+# Final eval baseline, 3 seeds (run with --seed 1, 2, 3; user decision 2026-12-11: L0 is the only baseline): base Inkling-2-Mini in plain text mode (L0) on swebench-verified-final50, free Tinker 65,536, effort high, 16,384-token replies, 250 steps, 5,400 s wall limit, Daytona with the network blocked and the task env. Each seed's ContextOverflow instances are rerun on paid Tinker at 250k by final50-mini-l0-paid250k-ov<seed>.yaml; the baseline per instance is the paid record where the free one overflowed.
+id: final50-mini-l0-free
+level: L0
+render_config: null
+tasks: configs/tasks/swebench-verified-final50.yaml
+model: thinkingmachines/Inkling-2-Mini:peft:65536:free
+provider: tinker
+effort: high
+max_tokens: 16384
+temperature: 1.0
+keep_past_thinking: true
+step_limit: 250
+wall_time_limit_seconds: 5400
+workers: 20
+sandbox:
+  backend: daytona
+  cpu: 2
+  memory_mib: 4096
+  disk_gib: 10
+  runtime_timeout_seconds: 5700
+  block_network: true
+  task_env: true
+prices:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+  source: "Tinker free variant (thinkingmachines/Inkling-2-Mini:peft:65536:free), $0"
